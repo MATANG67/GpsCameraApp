@@ -4,7 +4,10 @@ import android.annotation.SuppressLint
 import android.content.Context
 import android.location.Geocoder
 import android.location.Location
+import android.location.LocationListener
+import android.location.LocationManager
 import android.os.Build
+import android.os.Bundle
 import android.os.Looper
 import com.google.android.gms.location.FusedLocationProviderClient
 import com.google.android.gms.location.LocationCallback
@@ -31,8 +34,12 @@ class GpsLocationRepository(
     private val mapsApiKeyProvider: () -> String
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private val fusedClient: FusedLocationProviderClient =
+    private val fusedClient: FusedLocationProviderClient? = runCatching {
         LocationServices.getFusedLocationProviderClient(context)
+    }.getOrNull()
+    private val locationManager: LocationManager? = runCatching {
+        context.getSystemService(Context.LOCATION_SERVICE) as? LocationManager
+    }.getOrNull()
 
     private val _locationFlow = MutableStateFlow(GpsLocationData())
     val locationFlow: StateFlow<GpsLocationData> = _locationFlow.asStateFlow()
@@ -41,6 +48,7 @@ class GpsLocationRepository(
     private var lastGeocodedLon: Double = Double.NaN
     private var lastGeocodeTimeMs: Long = 0L
     private var isRunning = false
+    private var usingNativeFallback = false
 
     private val callback = object : LocationCallback() {
         override fun onLocationResult(result: LocationResult) {
@@ -49,29 +57,67 @@ class GpsLocationRepository(
         }
     }
 
+    private val nativeListener = object : LocationListener {
+        override fun onLocationChanged(location: Location) {
+            handleLocation(location)
+        }
+
+        @Deprecated("Deprecated in Java")
+        override fun onStatusChanged(provider: String?, status: Int, extras: Bundle?) {}
+        override fun onProviderEnabled(provider: String) {}
+        override fun onProviderDisabled(provider: String) {}
+    }
+
     @SuppressLint("MissingPermission")
     fun start() {
         if (isRunning) return
         isRunning = true
 
-        fusedClient.lastLocation.addOnSuccessListener { loc ->
-            if (loc != null) handleLocation(loc)
+        val fusedStarted = fusedClient?.let { client ->
+            runCatching {
+                client.lastLocation.addOnSuccessListener { loc ->
+                    if (loc != null) handleLocation(loc)
+                }
+                val request = LocationRequest.Builder(Priority.PRIORITY_HIGH_ACCURACY, 1500L)
+                    .setMinUpdateIntervalMillis(800L)
+                    .setWaitForAccurateLocation(false)
+                    .build()
+                client.requestLocationUpdates(request, callback, Looper.getMainLooper())
+                true
+            }.getOrDefault(false)
+        } ?: false
+
+        if (!fusedStarted) {
+            startNativeLocationManager()
         }
+    }
 
-        val request = LocationRequest.Builder(Priority.PRIORITY_HIGH_ACCURACY, 1500L)
-            .setMinUpdateIntervalMillis(800L)
-            .setWaitForAccurateLocation(false)
-            .build()
-
+    @SuppressLint("MissingPermission")
+    private fun startNativeLocationManager() {
+        val mgr = locationManager ?: return
+        usingNativeFallback = true
         runCatching {
-            fusedClient.requestLocationUpdates(request, callback, Looper.getMainLooper())
+            val lastGps = mgr.getLastKnownLocation(LocationManager.GPS_PROVIDER)
+            val lastNet = mgr.getLastKnownLocation(LocationManager.NETWORK_PROVIDER)
+            (lastGps ?: lastNet)?.let { handleLocation(it) }
+
+            if (mgr.isProviderEnabled(LocationManager.GPS_PROVIDER)) {
+                mgr.requestLocationUpdates(LocationManager.GPS_PROVIDER, 1500L, 1f, nativeListener, Looper.getMainLooper())
+            }
+            if (mgr.isProviderEnabled(LocationManager.NETWORK_PROVIDER)) {
+                mgr.requestLocationUpdates(LocationManager.NETWORK_PROVIDER, 3000L, 5f, nativeListener, Looper.getMainLooper())
+            }
         }
     }
 
     fun stop() {
         if (!isRunning) return
         isRunning = false
-        runCatching { fusedClient.removeLocationUpdates(callback) }
+        runCatching { fusedClient?.removeLocationUpdates(callback) }
+        if (usingNativeFallback) {
+            runCatching { locationManager?.removeUpdates(nativeListener) }
+            usingNativeFallback = false
+        }
     }
 
     fun forceRefreshAddress() {
