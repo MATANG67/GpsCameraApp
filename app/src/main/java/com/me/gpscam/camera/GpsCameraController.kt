@@ -16,6 +16,7 @@ import android.os.Handler
 import android.os.Looper
 import android.provider.MediaStore
 import android.util.Range
+import android.util.Size
 import androidx.annotation.OptIn
 import androidx.camera.camera2.interop.Camera2CameraControl
 import androidx.camera.camera2.interop.Camera2CameraInfo
@@ -31,6 +32,9 @@ import androidx.camera.core.ImageCaptureException
 import androidx.camera.core.ImageProxy
 import androidx.camera.core.Preview
 import androidx.camera.core.UseCaseGroup
+import androidx.camera.core.resolutionselector.AspectRatioStrategy
+import androidx.camera.core.resolutionselector.ResolutionSelector
+import androidx.camera.core.resolutionselector.ResolutionStrategy
 import androidx.camera.effects.OverlayEffect
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.video.MediaStoreOutputOptions
@@ -45,9 +49,11 @@ import androidx.core.content.ContextCompat
 import androidx.exifinterface.media.ExifInterface
 import androidx.lifecycle.LifecycleOwner
 import com.me.gpscam.model.CameraCapabilities
+import com.me.gpscam.model.CameraLens
 import com.me.gpscam.model.CaptureMode
 import com.me.gpscam.model.FlashOption
 import com.me.gpscam.model.GpsLocationData
+import com.me.gpscam.model.LensType
 import com.me.gpscam.model.OverlayConfig
 import com.me.gpscam.model.ProSettings
 import com.me.gpscam.model.TargetFps
@@ -60,13 +66,12 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
-import java.io.ByteArrayInputStream
-import java.io.ByteArrayOutputStream
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
+import kotlin.math.roundToInt
 
 @OptIn(ExperimentalCamera2Interop::class)
 class GpsCameraController(
@@ -74,7 +79,8 @@ class GpsCameraController(
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val mainExecutor = ContextCompat.getMainExecutor(context)
-    private val ioExecutor: ExecutorService = Executors.newSingleThreadExecutor()
+    // 2-thread pool allows rapid back-to-back photo processing without blocking the shutter
+    private val captureExecutor: ExecutorService = Executors.newFixedThreadPool(2)
     private val effectHandler = Handler(Looper.getMainLooper())
 
     private var cameraProvider: ProcessCameraProvider? = null
@@ -86,8 +92,8 @@ class GpsCameraController(
 
     private var currentPreviewView: PreviewView? = null
     private var currentLifecycleOwner: LifecycleOwner? = null
+    private var activeBackCameraId: String? = null
 
-    // Live overlay state read by OverlayEffect during video recording
     @Volatile
     private var liveOverlayConfig: OverlayConfig = OverlayConfig()
 
@@ -112,6 +118,9 @@ class GpsCameraController(
     private val _zoomRatio = MutableStateFlow(1f)
     val zoomRatio: StateFlow<Float> = _zoomRatio.asStateFlow()
 
+    private val _selectedBackLens = MutableStateFlow<CameraLens?>(null)
+    val selectedBackLens: StateFlow<CameraLens?> = _selectedBackLens.asStateFlow()
+
     private var timerRunnable: Runnable? = null
     private var recordingStartMs: Long = 0L
 
@@ -128,6 +137,7 @@ class GpsCameraController(
         lifecycleOwner: LifecycleOwner,
         previewView: PreviewView,
         lensFacing: Int,
+        selectedLens: CameraLens?,
         mode: CaptureMode,
         resolution: VideoResolution,
         targetFps: TargetFps,
@@ -144,11 +154,18 @@ class GpsCameraController(
             val provider = providerFuture.get()
             cameraProvider = provider
 
-            val selector = CameraSelector.Builder()
-                .requireLensFacing(lensFacing)
-                .build()
+            val backLenses = discoverBackLenses(provider)
+            val resolvedLens = if (lensFacing == CameraSelector.LENS_FACING_BACK) {
+                selectedLens?.takeIf { want -> backLenses.any { it.cameraId == want.cameraId && it.label == want.label } }
+                    ?: backLenses.firstOrNull { it.type == LensType.WIDE }
+                    ?: backLenses.firstOrNull()
+            } else {
+                null
+            }
+            _selectedBackLens.value = resolvedLens
 
-            val caps = queryCapabilities(provider, selector)
+            val selector = buildSelector(lensFacing, resolvedLens)
+            val caps = queryCapabilities(provider, selector, backLenses)
             _capabilities.value = caps
 
             val effectiveFps = pickBestFps(targetFps, caps.supportedFps)
@@ -163,15 +180,23 @@ class GpsCameraController(
                 it.surfaceProvider = previewView.surfaceProvider
             }
 
-            // ImageCapture tuned for zero/minimal shutter lag
-            val imageCaptureBuilder = ImageCapture.Builder()
-                .setCaptureMode(
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                        ImageCapture.CAPTURE_MODE_ZERO_SHUTTER_LAG
-                    } else {
-                        ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY
-                    }
+            // Fast capture: MINIMIZE_LATENCY avoids long HAL 3A/ZSL stalls on Vivo/OEM sensors
+            val photoTargetSize = when (effectiveRes) {
+                VideoResolution.UHD_4K -> Size(3840, 2160)
+                VideoResolution.FHD_1080P -> Size(2560, 1440)
+                VideoResolution.HD_720P -> Size(1920, 1080)
+            }
+            val photoResolutionSelector = ResolutionSelector.Builder()
+                .setAspectRatioStrategy(AspectRatioStrategy.RATIO_4_3_FALLBACK_AUTO_STRATEGY)
+                .setResolutionStrategy(
+                    ResolutionStrategy(photoTargetSize, ResolutionStrategy.FALLBACK_RULE_CLOSEST_HIGHER_THEN_LOWER)
                 )
+                .build()
+
+            val imageCaptureBuilder = ImageCapture.Builder()
+                .setCaptureMode(ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY)
+                .setJpegQuality(90)
+                .setResolutionSelector(photoResolutionSelector)
                 .setFlashMode(
                     when (flashOption) {
                         FlashOption.ON -> ImageCapture.FLASH_MODE_ON
@@ -200,7 +225,6 @@ class GpsCameraController(
             val vidCapture = videoBuilder.build()
             videoCapture = vidCapture
 
-            // Rebuild OverlayEffect for burning the no-blur liquid glass card into recorded video
             overlayEffect?.close()
             val videoOverlayEffect = createVideoOverlayEffect()
             overlayEffect = videoOverlayEffect
@@ -218,28 +242,205 @@ class GpsCameraController(
                 provider.unbindAll()
                 val camera = provider.bindToLifecycle(lifecycleOwner, selector, groupBuilder.build())
                 activeCamera = camera
-                _zoomRatio.value = camera.cameraInfo.zoomState.value?.zoomRatio ?: 1f
+                activeBackCameraId = if (lensFacing == CameraSelector.LENS_FACING_BACK) {
+                    Camera2CameraInfo.from(camera.cameraInfo).cameraId
+                } else null
+
+                if (resolvedLens != null && resolvedLens.isLogicalZoom) {
+                    setZoomRatio(resolvedLens.targetZoomRatio)
+                } else {
+                    _zoomRatio.value = camera.cameraInfo.zoomState.value?.zoomRatio ?: 1f
+                }
+
                 camera.cameraControl.enableTorch(flashOption == FlashOption.TORCH)
                 applyProSettings(proSettings, oisEnabled && caps.supportsOis, eisEnabled && caps.supportsEis, effectiveFps)
             } catch (e: Exception) {
-                // Safe fallback if device rejects ZSL or OverlayEffect combo
                 try {
                     provider.unbindAll()
                     val fallbackImg = ImageCapture.Builder()
                         .setCaptureMode(ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY)
+                        .setJpegQuality(90)
                         .build()
                     imageCapture = fallbackImg
+                    val fallbackSelector = CameraSelector.Builder().requireLensFacing(lensFacing).build()
                     val fallbackGroup = UseCaseGroup.Builder()
                         .addUseCase(preview)
                         .addUseCase(if (mode == CaptureMode.PHOTO) fallbackImg else vidCapture)
                         .build()
-                    activeCamera = provider.bindToLifecycle(lifecycleOwner, selector, fallbackGroup)
-                    _statusMessage.value = "Using compatible camera mode"
+                    activeCamera = provider.bindToLifecycle(lifecycleOwner, fallbackSelector, fallbackGroup)
+                    if (resolvedLens != null && resolvedLens.isLogicalZoom) {
+                        setZoomRatio(resolvedLens.targetZoomRatio)
+                    }
+                    _statusMessage.value = "Using compatible lens mode"
                 } catch (ex: Exception) {
                     _statusMessage.value = "Camera error: ${ex.message}"
                 }
             }
         }, mainExecutor)
+    }
+
+    /**
+     * Switches instantly if the lens is backed by the current logical multi-camera (zero rebind!),
+     * otherwise returns true so the caller rebinds to that physical camera ID.
+     */
+    fun switchBackLensIfLogical(lens: CameraLens): Boolean {
+        _selectedBackLens.value = lens
+        if (lens.isLogicalZoom || activeBackCameraId == lens.cameraId) {
+            setZoomRatio(lens.targetZoomRatio)
+            return false // no rebind needed
+        }
+        return true // rebind to physical cameraId
+    }
+
+    private fun buildSelector(lensFacing: Int, selectedLens: CameraLens?): CameraSelector {
+        if (lensFacing == CameraSelector.LENS_FACING_BACK && selectedLens != null && !selectedLens.isLogicalZoom) {
+            return CameraSelector.Builder()
+                .requireLensFacing(CameraSelector.LENS_FACING_BACK)
+                .addCameraFilter { cameras ->
+                    val exact = cameras.filter {
+                        runCatching { Camera2CameraInfo.from(it).cameraId == selectedLens.cameraId }.getOrDefault(false)
+                    }
+                    exact.ifEmpty { cameras }
+                }
+                .build()
+        }
+        return CameraSelector.Builder().requireLensFacing(lensFacing).build()
+    }
+
+    private fun discoverBackLenses(provider: ProcessCameraProvider): List<CameraLens> {
+        val backInfos = provider.availableCameraInfos.filter { info ->
+            runCatching {
+                Camera2CameraInfo.from(info).getCameraCharacteristic(CameraCharacteristics.LENS_FACING) ==
+                    CameraCharacteristics.LENS_FACING_BACK
+            }.getOrDefault(false)
+        }
+        if (backInfos.isEmpty()) return emptyList()
+
+        // Measure 35mm-equivalent focal length for every exposed back CameraInfo
+        val physical = backInfos.mapNotNull { info ->
+            runCatching {
+                val c2 = Camera2CameraInfo.from(info)
+                val focals = c2.getCameraCharacteristic(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS)
+                val sensor = c2.getCameraCharacteristic(CameraCharacteristics.SENSOR_INFO_PHYSICAL_SIZE)
+                val focal = focals?.firstOrNull() ?: return@runCatching null
+                val sensorW = sensor?.width ?: return@runCatching null
+                if (sensorW <= 0f) return@runCatching null
+                val eq35 = focal * 36f / sensorW
+                Triple(c2.cameraId, eq35, info)
+            }.getOrNull()
+        }.sortedBy { it.second }
+
+        val result = mutableListOf<CameraLens>()
+
+        // Check if multiple distinct physical lenses (UW / Wide / Tele) are directly exposed
+        val distinctPhysicalTypes = physical.map { classifyFocal(it.second) }.toSet()
+        if (distinctPhysicalTypes.size >= 2) {
+            // Pick widest for UW, closest to 24mm for Wide, longest for Telephoto
+            val wideEq = physical.minByOrNull { kotlin.math.abs(it.second - 24f) }?.second ?: 24f
+            physical.filter { classifyFocal(it.second) == LensType.ULTRA_WIDE }
+                .minByOrNull { it.second }
+                ?.let { (id, eq, _) ->
+                    val ratio = (eq / wideEq).coerceIn(0.4f, 0.9f)
+                    result.add(
+                        CameraLens(
+                            cameraId = id,
+                            type = LensType.ULTRA_WIDE,
+                            label = String.format(Locale.US, "%.1f×", ratio),
+                            equiv35mm = eq
+                        )
+                    )
+                }
+
+            physical.minByOrNull { kotlin.math.abs(it.second - 24f) }
+                ?.let { (id, eq, _) ->
+                    result.add(
+                        CameraLens(
+                            cameraId = id,
+                            type = LensType.WIDE,
+                            label = "1×",
+                            equiv35mm = eq
+                        )
+                    )
+                }
+
+            physical.filter { classifyFocal(it.second) == LensType.TELEPHOTO }
+                .sortedBy { it.second }
+                .forEach { (id, eq, _) ->
+                    val ratio = (eq / wideEq).coerceAtLeast(1.8f)
+                    val niceLabel = if (kotlin.math.abs(ratio - ratio.roundToInt()) < 0.15f) {
+                        "${ratio.roundToInt()}×"
+                    } else {
+                        String.format(Locale.US, "%.1f×", ratio)
+                    }
+                    result.add(
+                        CameraLens(
+                            cameraId = id,
+                            type = LensType.TELEPHOTO,
+                            label = niceLabel,
+                            equiv35mm = eq
+                        )
+                    )
+                }
+        }
+
+        // Also support logical multi-camera zoom ratios (common on Vivo V70 / OriginOS / FuntouchOS!)
+        val primary = backInfos.first()
+        val primaryId = Camera2CameraInfo.from(primary).cameraId
+        val zoomState = primary.zoomState.value
+        val minZ = zoomState?.minZoomRatio ?: 1f
+        val maxZ = zoomState?.maxZoomRatio ?: 8f
+
+        if (result.none { it.type == LensType.ULTRA_WIDE } && minZ < 0.95f) {
+            val uwLabel = String.format(Locale.US, "%.1f×", minZ)
+            result.add(
+                0,
+                CameraLens(
+                    cameraId = primaryId,
+                    type = LensType.ULTRA_WIDE,
+                    label = uwLabel,
+                    equiv35mm = 24f * minZ,
+                    isLogicalZoom = true,
+                    targetZoomRatio = minZ
+                )
+            )
+        }
+
+        if (result.none { it.type == LensType.WIDE }) {
+            result.add(
+                CameraLens(
+                    cameraId = primaryId,
+                    type = LensType.WIDE,
+                    label = "1×",
+                    equiv35mm = 24f,
+                    isLogicalZoom = true,
+                    targetZoomRatio = 1f
+                )
+            )
+        }
+
+        if (result.none { it.type == LensType.TELEPHOTO }) {
+            // Expose standard telephoto zoom stops supported by the logical multi-camera
+            listOf(2f, 3f, 5f).filter { it <= maxZ }.forEach { z ->
+                result.add(
+                    CameraLens(
+                        cameraId = primaryId,
+                        type = LensType.TELEPHOTO,
+                        label = "${z.toInt()}×",
+                        equiv35mm = 24f * z,
+                        isLogicalZoom = true,
+                        targetZoomRatio = z
+                    )
+                )
+            }
+        }
+
+        return result.sortedBy { it.equiv35mm }
+    }
+
+    private fun classifyFocal(eq35: Float): LensType = when {
+        eq35 < 21f -> LensType.ULTRA_WIDE
+        eq35 > 35f -> LensType.TELEPHOTO
+        else -> LensType.WIDE
     }
 
     private fun createVideoOverlayEffect(): OverlayEffect {
@@ -300,6 +501,11 @@ class GpsCameraController(
             CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE,
             if (ois) CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE_ON
             else CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE_OFF
+        )
+        // Faster autofocus/exposure convergence on tap
+        ext.setCaptureRequestOption(
+            CaptureRequest.CONTROL_AF_MODE,
+            CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE
         )
     }
 
@@ -409,6 +615,7 @@ class GpsCameraController(
     fun capturePhoto(
         config: OverlayConfig,
         location: GpsLocationData,
+        onShutterTriggered: () -> Unit = {},
         onSaved: (Uri) -> Unit = {},
         onError: (String) -> Unit = {}
     ) {
@@ -417,21 +624,24 @@ class GpsCameraController(
             return
         }
 
+        // Immediate tactile visual flash feedback before hardware callback returns
+        onShutterTriggered()
+
         capture.takePicture(
-            ioExecutor,
+            captureExecutor,
             object : ImageCapture.OnImageCapturedCallback() {
                 override fun onCaptureSuccess(image: ImageProxy) {
                     val now = System.currentTimeMillis()
+                    val bytes = imageProxyToJpegBytes(image)
+                    val rotation = image.imageInfo.rotationDegrees
+                    image.close() // Free camera buffer immediately so next shot isn't blocked!
+
                     scope.launch {
                         try {
-                            val bytes = imageProxyToJpegBytes(image)
-                            val rotation = image.imageInfo.rotationDegrees
-                            image.close()
-
-                            val rawBitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+                            val decoded = decodeMutableCapped(bytes, maxDim = 4096)
                                 ?: error("Failed to decode image")
-                            val oriented = rotateBitmapIfNeeded(rawBitmap, rotation)
-                            if (oriented !== rawBitmap) rawBitmap.recycle()
+                            val oriented = rotateBitmapIfNeeded(decoded, rotation)
+                            if (oriented !== decoded) decoded.recycle()
 
                             val stamped = if (config.visible) {
                                 GpsCardRenderer.burnIntoBitmap(oriented, config, location, now)
@@ -440,18 +650,17 @@ class GpsCameraController(
                             }
                             if (stamped !== oriented) oriented.recycle()
 
-                            val uri = saveStampedPhoto(stamped, location, now)
+                            val uri = saveStampedPhotoFast(stamped, location, now)
                             stamped.recycle()
 
                             if (uri != null) {
                                 _lastCapturedUri.value = uri
-                                _statusMessage.value = "Photo saved with GPS tag"
+                                _statusMessage.value = "Saved"
                                 mainExecutor.execute { onSaved(uri) }
                             } else {
                                 mainExecutor.execute { onError("Failed to save photo") }
                             }
                         } catch (e: Exception) {
-                            runCatching { image.close() }
                             mainExecutor.execute { onError("Capture failed: ${e.message}") }
                         }
                     }
@@ -462,6 +671,21 @@ class GpsCameraController(
                 }
             }
         )
+    }
+
+    private fun decodeMutableCapped(bytes: ByteArray, maxDim: Int): Bitmap? {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+        var sample = 1
+        while (bounds.outWidth / sample > maxDim || bounds.outHeight / sample > maxDim) {
+            sample *= 2
+        }
+        val opts = BitmapFactory.Options().apply {
+            inSampleSize = sample
+            inMutable = true
+            inPreferredConfig = Bitmap.Config.ARGB_8888
+        }
+        return BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
     }
 
     @SuppressLint("MissingPermission")
@@ -526,7 +750,7 @@ class GpsCameraController(
                     } else {
                         val uri = event.outputResults.outputUri
                         _lastCapturedUri.value = uri
-                        _statusMessage.value = "Video saved with GPS tag"
+                        _statusMessage.value = "Video saved"
                     }
                 }
             }
@@ -562,10 +786,15 @@ class GpsCameraController(
     private fun rotateBitmapIfNeeded(bitmap: Bitmap, rotationDegrees: Int): Bitmap {
         if (rotationDegrees == 0) return bitmap
         val matrix = Matrix().apply { postRotate(rotationDegrees.toFloat()) }
-        return Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, bitmap.height, matrix, true)
+        val rotated = Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, bitmap.height, matrix, true)
+        return if (rotated.isMutable && rotated.config == Bitmap.Config.ARGB_8888) {
+            rotated
+        } else {
+            rotated.copy(Bitmap.Config.ARGB_8888, true).also { rotated.recycle() }
+        }
     }
 
-    private fun saveStampedPhoto(
+    private fun saveStampedPhotoFast(
         bitmap: Bitmap,
         location: GpsLocationData,
         timestampMs: Long
@@ -583,15 +812,11 @@ class GpsCameraController(
         val resolver = context.contentResolver
         val uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values) ?: return null
 
-        val outBytes = ByteArrayOutputStream().apply {
-            bitmap.compress(Bitmap.CompressFormat.JPEG, 95, this)
-        }.toByteArray()
-
+        // Stream directly to output file — avoids giant intermediate ByteArrayOutputStream copy
         resolver.openOutputStream(uri)?.use { out ->
-            out.write(outBytes)
+            bitmap.compress(Bitmap.CompressFormat.JPEG, 92, out)
         }
 
-        // Write standard EXIF GPS tags
         runCatching {
             resolver.openFileDescriptor(uri, "rw")?.use { pfd ->
                 val exif = ExifInterface(pfd.fileDescriptor)
@@ -618,9 +843,13 @@ class GpsCameraController(
         return uri
     }
 
-    private fun queryCapabilities(provider: ProcessCameraProvider, selector: CameraSelector): CameraCapabilities {
+    private fun queryCapabilities(
+        provider: ProcessCameraProvider,
+        selector: CameraSelector,
+        backLenses: List<CameraLens>
+    ): CameraCapabilities {
         val info = runCatching { provider.availableCameraInfos.firstOrNull { selector.filter(listOf(it)).isNotEmpty() } }
-            .getOrNull() ?: return CameraCapabilities()
+            .getOrNull() ?: return CameraCapabilities(backLenses = backLenses)
 
         val c2Info = Camera2CameraInfo.from(info)
         val oisModes = c2Info.getCameraCharacteristic(CameraCharacteristics.LENS_INFO_AVAILABLE_OPTICAL_STABILIZATION)
@@ -658,7 +887,8 @@ class GpsCameraController(
             evRange = if (evRange != null) evRange.lower..evRange.upper else -6..6,
             evStep = evStep,
             maxZoomRatio = (zoomState?.maxZoomRatio ?: 8f).coerceAtLeast(2f),
-            minZoomRatio = zoomState?.minZoomRatio ?: 1f
+            minZoomRatio = zoomState?.minZoomRatio ?: 1f,
+            backLenses = backLenses
         )
     }
 
@@ -677,6 +907,6 @@ class GpsCameraController(
         stopTimer()
         activeRecording?.stop()
         overlayEffect?.close()
-        ioExecutor.shutdown()
+        captureExecutor.shutdown()
     }
 }
