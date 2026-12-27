@@ -1,10 +1,12 @@
 package com.me.gpscam.model
 
 import android.hardware.camera2.CaptureRequest
+import android.util.Range
 
 enum class CaptureMode { PHOTO, VIDEO }
 
 enum class VideoResolution(val label: String, val shortLabel: String, val width: Int, val height: Int) {
+    UHD_8K("8K UHD (7680×4320)", "8K", 7680, 4320),
     UHD_4K("4K UHD (3840×2160)", "4K", 3840, 2160),
     FHD_1080P("1080p FHD (1920×1080)", "1080P", 1920, 1080),
     HD_720P("720p HD (1280×720)", "720P", 1280, 720)
@@ -13,7 +15,8 @@ enum class VideoResolution(val label: String, val shortLabel: String, val width:
 enum class TargetFps(val fps: Int, val label: String) {
     FPS_24(24, "24"),
     FPS_30(30, "30"),
-    FPS_60(60, "60")
+    FPS_60(60, "60"),
+    FPS_120(120, "120")
 }
 
 enum class FlashOption(val label: String) {
@@ -53,15 +56,17 @@ data class CameraLens(
     val label: String,
     val equiv35mm: Float = 24f,
     val isLogicalZoom: Boolean = false,
-    val targetZoomRatio: Float = 1f
+    val targetZoomRatio: Float = 1f,
+    val isPhysicalSubId: Boolean = false
 )
 
 data class CameraCapabilities(
     val supportedResolutions: List<VideoResolution> = listOf(VideoResolution.FHD_1080P),
     val supportedFps: List<TargetFps> = listOf(TargetFps.FPS_30),
-    val exactFpsRanges: Map<TargetFps, android.util.Range<Int>> = emptyMap(),
+    val exactFpsRanges: Map<TargetFps, Range<Int>> = emptyMap(),
     val supportsOis: Boolean = false,
     val supportsEis: Boolean = false,
+    val supportsRaw: Boolean = false,
     val isoRange: IntRange = 100..3200,
     val exposureTimeRangeNs: LongRange = 250_000L..1_000_000_000L, // 1/4000s to 1s
     val minFocusDistance: Float = 0f,
@@ -69,11 +74,13 @@ data class CameraCapabilities(
     val evStep: Float = 1f / 3f,
     val maxZoomRatio: Float = 8f,
     val minZoomRatio: Float = 1f,
-    val backLenses: List<CameraLens> = emptyList()
+    val backLenses: List<CameraLens> = emptyList(),
+    val hardwareSummary: String = ""
 )
 
 data class ProSettings(
     val enabled: Boolean = false,
+    val rawEnabled: Boolean = false,
     val autoIso: Boolean = true,
     val iso: Int = 400,
     val autoShutter: Boolean = true,
