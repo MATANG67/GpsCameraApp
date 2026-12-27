@@ -70,8 +70,10 @@ import androidx.compose.ui.viewinterop.AndroidView
 import com.me.gpscam.camera.GpsCameraController
 import com.me.gpscam.data.OverlayPrefs
 import com.me.gpscam.location.GpsLocationRepository
+import com.me.gpscam.model.CameraLens
 import com.me.gpscam.model.CaptureMode
 import com.me.gpscam.model.FlashOption
+import com.me.gpscam.model.LensType
 import com.me.gpscam.model.OverlayPosition
 import com.me.gpscam.model.ProSettings
 import com.me.gpscam.model.TargetFps
@@ -100,10 +102,12 @@ fun CameraScreen(
     val lastCapturedUri by cameraController.lastCapturedUri.collectAsState()
     val statusMessage by cameraController.statusMessage.collectAsState()
     val zoomRatio by cameraController.zoomRatio.collectAsState()
+    val selectedBackLens by cameraController.selectedBackLens.collectAsState()
 
     var overlayConfig by remember { mutableStateOf(prefs.loadOverlayConfig()) }
     var captureMode by remember { mutableStateOf(CaptureMode.PHOTO) }
     var lensFacing by remember { mutableIntStateOf(CameraSelector.LENS_FACING_BACK) }
+    var requestedBackLens by remember { mutableStateOf<CameraLens?>(null) }
     var selectedResolution by remember { mutableStateOf(VideoResolution.UHD_4K) }
     var selectedFps by remember { mutableStateOf(TargetFps.FPS_60) }
     var oisEnabled by remember { mutableStateOf(true) }
@@ -118,6 +122,7 @@ fun CameraScreen(
     var nowMillis by remember { mutableLongStateOf(System.currentTimeMillis()) }
     var previewSize by remember { mutableStateOf(IntSize(1, 1)) }
     var focusIndicator by remember { mutableStateOf<Offset?>(null) }
+    var shutterFlash by remember { mutableStateOf(false) }
 
     val previewView = remember {
         PreviewView(context).apply {
@@ -148,7 +153,7 @@ fun CameraScreen(
     // Auto-clear toast/status banner
     LaunchedEffect(statusMessage) {
         if (statusMessage != null) {
-            delay(2000L)
+            delay(1600L)
             cameraController.clearStatus()
         }
     }
@@ -161,12 +166,22 @@ fun CameraScreen(
         }
     }
 
-    // Bind camera whenever structural session settings change
-    LaunchedEffect(lensFacing, captureMode, selectedResolution, selectedFps, oisEnabled, eisEnabled) {
+    // Instant tactile shutter flash
+    LaunchedEffect(shutterFlash) {
+        if (shutterFlash) {
+            delay(110L)
+            shutterFlash = false
+        }
+    }
+
+    // Bind camera whenever structural session settings or physical back lens ID change
+    val physicalLensKey = requestedBackLens?.takeIf { !it.isLogicalZoom }?.cameraId
+    LaunchedEffect(lensFacing, physicalLensKey, captureMode, selectedResolution, selectedFps, oisEnabled, eisEnabled) {
         cameraController.bind(
             lifecycleOwner = lifecycleOwner,
             previewView = previewView,
             lensFacing = lensFacing,
+            selectedLens = requestedBackLens,
             mode = captureMode,
             resolution = selectedResolution,
             targetFps = selectedFps,
@@ -217,6 +232,15 @@ fun CameraScreen(
                     }
                 }
         )
+
+        // Instant tactile shutter flash feedback
+        AnimatedVisibility(visible = shutterFlash, enter = fadeIn(), exit = fadeOut()) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.White.copy(alpha = 0.55f))
+            )
+        }
 
         // Optional 3x3 Rule-of-Thirds Grid
         if (showGrid) {
@@ -461,30 +485,45 @@ fun CameraScreen(
                 )
             }
 
-            // Zoom quick pills
-            Row(
-                modifier = Modifier
-                    .clip(RoundedCornerShape(18.dp))
-                    .background(Color.Black.copy(alpha = 0.45f))
-                    .border(1.dp, Color.White.copy(alpha = 0.2f), RoundedCornerShape(18.dp))
-                    .padding(horizontal = 6.dp, vertical = 3.dp),
-                horizontalArrangement = Arrangement.spacedBy(4.dp)
-            ) {
-                listOf(1f, 2f, 5f).filter { it <= capabilities.maxZoomRatio }.forEach { z ->
-                    val active = kotlin.math.abs(zoomRatio - z) < 0.35f
-                    Box(
-                        modifier = Modifier
-                            .clip(CircleShape)
-                            .background(if (active) Color.White.copy(alpha = 0.24f) else Color.Transparent)
-                            .clickable { cameraController.setZoomRatio(z) }
-                            .padding(horizontal = 10.dp, vertical = 4.dp)
-                    ) {
-                        Text(
-                            text = "${z.toInt()}×",
-                            color = if (active) Color(0xFFFFD60A) else Color.White,
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Bold
-                        )
+            // Ultra-Wide / Wide / Telephoto lens switcher pills
+            if (lensFacing == CameraSelector.LENS_FACING_BACK && capabilities.backLenses.isNotEmpty()) {
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(18.dp))
+                        .background(Color.Black.copy(alpha = 0.50f))
+                        .border(1.dp, Color.White.copy(alpha = 0.22f), RoundedCornerShape(18.dp))
+                        .padding(horizontal = 6.dp, vertical = 3.dp),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    capabilities.backLenses.forEach { lens ->
+                        val isActive = if (selectedBackLens != null) {
+                            selectedBackLens?.cameraId == lens.cameraId && selectedBackLens?.label == lens.label
+                        } else {
+                            kotlin.math.abs(zoomRatio - lens.targetZoomRatio) < 0.25f
+                        }
+                        val displayLabel = when (lens.type) {
+                            LensType.ULTRA_WIDE -> "${lens.label} UW"
+                            LensType.TELEPHOTO -> "${lens.label} TELE"
+                            else -> lens.label
+                        }
+                        Box(
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .background(if (isActive) Color.White.copy(alpha = 0.26f) else Color.Transparent)
+                                .clickable(enabled = !isRecording) {
+                                    requestedBackLens = lens
+                                    cameraController.switchBackLensIfLogical(lens)
+                                }
+                                .padding(horizontal = 10.dp, vertical = 5.dp)
+                        ) {
+                            Text(
+                                text = if (isActive) displayLabel else lens.label,
+                                color = if (isActive) Color(0xFFFFD60A) else Color.White,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
                     }
                 }
             }
@@ -562,7 +601,8 @@ fun CameraScreen(
                             if (captureMode == CaptureMode.PHOTO) {
                                 cameraController.capturePhoto(
                                     config = overlayConfig,
-                                    location = location
+                                    location = location,
+                                    onShutterTriggered = { shutterFlash = true }
                                 )
                             } else {
                                 cameraController.toggleVideoRecording(
