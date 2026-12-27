@@ -939,8 +939,9 @@ class GpsCameraController(
         }.ifEmpty { listOf(VideoResolution.FHD_1080P) }
 
         // Check BOTH normal AE FPS ranges AND high-speed video FPS ranges (for 60fps / 120fps!)
-        val highSpeedRanges = runCatching { streamMap?.highSpeedVideoFpsRanges }.getOrNull().orEmpty()
-        val combinedFpsRanges = (aeFpsRanges.orEmpty() + highSpeedRanges).distinct()
+        val highSpeedRanges = runCatching { streamMap?.highSpeedVideoFpsRanges?.toList() }.getOrNull().orEmpty()
+        val normalRanges = aeFpsRanges?.toList().orEmpty()
+        val combinedFpsRanges: List<Range<Int>> = (normalRanges + highSpeedRanges).distinct()
 
         val exactRanges = mutableMapOf<TargetFps, Range<Int>>()
         val supportedFps = buildList {
