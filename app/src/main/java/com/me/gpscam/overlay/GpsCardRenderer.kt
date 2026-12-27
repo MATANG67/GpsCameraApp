@@ -232,7 +232,11 @@ object GpsCardRenderer {
         location: GpsLocationData,
         timestampMillis: Long = System.currentTimeMillis()
     ): Bitmap {
-        val mutable = source.copy(Bitmap.Config.ARGB_8888, true)
+        val mutable = if (source.isMutable && source.config == Bitmap.Config.ARGB_8888) {
+            source
+        } else {
+            source.copy(Bitmap.Config.ARGB_8888, true)
+        }
         val canvas = Canvas(mutable)
         drawCardOnFrame(canvas, mutable.width, mutable.height, config, location, timestampMillis)
         return mutable
