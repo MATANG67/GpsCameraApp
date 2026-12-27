@@ -40,6 +40,22 @@ enum class ProControlTab(val label: String) {
     EV("EV")
 }
 
+enum class LensType(val shortLabel: String) {
+    ULTRA_WIDE("UW"),
+    WIDE("1×"),
+    TELEPHOTO("TELE"),
+    FRONT("FRONT")
+}
+
+data class CameraLens(
+    val cameraId: String,
+    val type: LensType,
+    val label: String,
+    val equiv35mm: Float = 24f,
+    val isLogicalZoom: Boolean = false,
+    val targetZoomRatio: Float = 1f
+)
+
 data class CameraCapabilities(
     val supportedResolutions: List<VideoResolution> = listOf(VideoResolution.FHD_1080P),
     val supportedFps: List<TargetFps> = listOf(TargetFps.FPS_30),
@@ -50,8 +66,9 @@ data class CameraCapabilities(
     val minFocusDistance: Float = 0f,
     val evRange: IntRange = -6..6,
     val evStep: Float = 1f / 3f,
-    val maxZoomRatio: Float = 4f,
-    val minZoomRatio: Float = 1f
+    val maxZoomRatio: Float = 8f,
+    val minZoomRatio: Float = 1f,
+    val backLenses: List<CameraLens> = emptyList()
 )
 
 data class ProSettings(
