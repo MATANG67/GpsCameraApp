@@ -200,10 +200,11 @@ fun ProControlBar(
 
         Spacer(Modifier.height(6.dp))
 
-        // Tab chips
+        // Tab chips + RAW toggle
         Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceEvenly
+            horizontalArrangement = Arrangement.SpaceEvenly,
+            verticalAlignment = Alignment.CenterVertically
         ) {
             ProControlTab.entries.forEach { tab ->
                 val active = selectedTab == tab
@@ -220,7 +221,7 @@ fun ProControlBar(
                         .clip(RoundedCornerShape(10.dp))
                         .background(if (active) Color.White.copy(alpha = 0.14f) else Color.Transparent)
                         .clickable { selectedTab = tab }
-                        .padding(horizontal = 10.dp, vertical = 4.dp)
+                        .padding(horizontal = 8.dp, vertical = 4.dp)
                 ) {
                     Text(
                         text = tab.label,
@@ -235,6 +236,47 @@ fun ProControlBar(
                         fontWeight = FontWeight.Medium
                     )
                 }
+            }
+
+            // RAW DNG toggle chip (hardware-detected)
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(
+                        when {
+                            !capabilities.supportsRaw -> Color.White.copy(alpha = 0.05f)
+                            pro.rawEnabled -> Color(0xFFFFD60A)
+                            else -> Color.White.copy(alpha = 0.12f)
+                        }
+                    )
+                    .clickable(enabled = capabilities.supportsRaw) {
+                        onChange(pro.copy(rawEnabled = !pro.rawEnabled))
+                    }
+                    .padding(horizontal = 8.dp, vertical = 4.dp)
+            ) {
+                Text(
+                    text = "RAW",
+                    color = when {
+                        !capabilities.supportsRaw -> Color.White.copy(alpha = 0.35f)
+                        pro.rawEnabled -> Color.Black
+                        else -> Color.White
+                    },
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.Bold
+                )
+                Text(
+                    text = if (capabilities.supportsRaw) {
+                        if (pro.rawEnabled) "DNG" else "OFF"
+                    } else "N/A",
+                    color = when {
+                        !capabilities.supportsRaw -> Color.White.copy(alpha = 0.35f)
+                        pro.rawEnabled -> Color.Black
+                        else -> Color.White.copy(alpha = 0.8f)
+                    },
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.Medium
+                )
             }
         }
     }
