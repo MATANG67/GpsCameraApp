@@ -78,14 +78,16 @@ class MainActivity : ComponentActivity() {
                 }
 
                 val requestAll = {
-                    launcher.launch(
-                        arrayOf(
-                            Manifest.permission.CAMERA,
-                            Manifest.permission.RECORD_AUDIO,
-                            Manifest.permission.ACCESS_FINE_LOCATION,
-                            Manifest.permission.ACCESS_COARSE_LOCATION
-                        )
-                    )
+                    val perms = buildList {
+                        add(Manifest.permission.CAMERA)
+                        add(Manifest.permission.RECORD_AUDIO)
+                        add(Manifest.permission.ACCESS_FINE_LOCATION)
+                        add(Manifest.permission.ACCESS_COARSE_LOCATION)
+                        if (android.os.Build.VERSION.SDK_INT <= android.os.Build.VERSION_CODES.P) {
+                            add(Manifest.permission.WRITE_EXTERNAL_STORAGE)
+                        }
+                    }.toTypedArray()
+                    launcher.launch(perms)
                 }
 
                 LaunchedEffect(Unit) {
