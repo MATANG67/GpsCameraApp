@@ -59,6 +59,7 @@ data class CameraLens(
 data class CameraCapabilities(
     val supportedResolutions: List<VideoResolution> = listOf(VideoResolution.FHD_1080P),
     val supportedFps: List<TargetFps> = listOf(TargetFps.FPS_30),
+    val exactFpsRanges: Map<TargetFps, android.util.Range<Int>> = emptyMap(),
     val supportsOis: Boolean = false,
     val supportsEis: Boolean = false,
     val isoRange: IntRange = 100..3200,
