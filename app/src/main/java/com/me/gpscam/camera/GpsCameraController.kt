@@ -169,18 +169,19 @@ class GpsCameraController(
             _capabilities.value = caps
 
             val effectiveFps = pickBestFps(targetFps, caps.supportedFps)
+            val exactFpsRange = caps.exactFpsRanges[effectiveFps]
             val effectiveRes = pickBestResolution(resolution, caps.supportedResolutions)
 
             val previewBuilder = Preview.Builder()
             if (eisEnabled && caps.supportsEis) {
                 previewBuilder.setPreviewStabilizationEnabled(true)
             }
-            applyPreviewCamera2Options(previewBuilder, effectiveFps, oisEnabled && caps.supportsOis, eisEnabled && caps.supportsEis)
+            applyPreviewCamera2Options(previewBuilder, exactFpsRange, oisEnabled && caps.supportsOis, eisEnabled && caps.supportsEis)
             val preview = previewBuilder.build().also {
                 it.surfaceProvider = previewView.surfaceProvider
             }
 
-            // Fast capture: MINIMIZE_LATENCY avoids long HAL 3A/ZSL stalls on Vivo/OEM sensors
+            // Fast capture: MINIMIZE_LATENCY avoids long HAL 3A/ZSL stalls on all OEM sensors
             val photoTargetSize = when (effectiveRes) {
                 VideoResolution.UHD_4K -> Size(3840, 2160)
                 VideoResolution.FHD_1080P -> Size(2560, 1440)
@@ -218,7 +219,9 @@ class GpsCameraController(
                 .setQualitySelector(QualitySelector.from(quality))
                 .build()
             val videoBuilder = VideoCapture.Builder(recorder)
-                .setTargetFrameRate(Range(effectiveFps.fps, effectiveFps.fps))
+            if (exactFpsRange != null) {
+                videoBuilder.setTargetFrameRate(exactFpsRange)
+            }
             if (eisEnabled && caps.supportsEis) {
                 videoBuilder.setVideoStabilizationEnabled(true)
             }
@@ -471,15 +474,17 @@ class GpsCameraController(
 
     private fun applyPreviewCamera2Options(
         builder: Preview.Builder,
-        fps: TargetFps,
+        fpsRange: Range<Int>?,
         ois: Boolean,
         eis: Boolean
     ) {
         val ext = Camera2Interop.Extender(builder)
-        ext.setCaptureRequestOption(
-            CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE,
-            Range(fps.fps, fps.fps)
-        )
+        if (fpsRange != null) {
+            ext.setCaptureRequestOption(
+                CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE,
+                fpsRange
+            )
+        }
         ext.setCaptureRequestOption(
             CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE,
             if (ois) CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE_ON
@@ -502,7 +507,6 @@ class GpsCameraController(
             if (ois) CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE_ON
             else CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE_OFF
         )
-        // Faster autofocus/exposure convergence on tap
         ext.setCaptureRequestOption(
             CaptureRequest.CONTROL_AF_MODE,
             CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE
@@ -530,10 +534,13 @@ class GpsCameraController(
                 if (eis && caps.supportsEis) CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE_ON
                 else CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE_OFF
             )
-            .setCaptureRequestOption(
+
+        caps.exactFpsRanges[fps]?.let { safeRange ->
+            optionsBuilder.setCaptureRequestOption(
                 CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE,
-                Range(fps.fps, fps.fps)
+                safeRange
             )
+        }
 
         if (!pro.enabled) {
             optionsBuilder
@@ -583,7 +590,8 @@ class GpsCameraController(
             )
         }
 
-        c2Control.setCaptureRequestOptions(optionsBuilder.build())
+        // Guard against LEGACY/LIMITED devices ignoring unsupported manual keys
+        runCatching { c2Control.setCaptureRequestOptions(optionsBuilder.build()) }
     }
 
     fun setZoomRatio(ratio: Float) {
@@ -868,10 +876,19 @@ class GpsCameraController(
             if (Quality.HD in supportedQualities) add(VideoResolution.HD_720P)
         }.ifEmpty { listOf(VideoResolution.FHD_1080P) }
 
+        val exactRanges = mutableMapOf<TargetFps, Range<Int>>()
         val supportedFps = buildList {
-            if (fpsRanges?.any { it.upper >= 24 && it.lower <= 24 } == true) add(TargetFps.FPS_24)
-            if (fpsRanges?.any { it.upper >= 30 && it.lower <= 30 } == true) add(TargetFps.FPS_30)
-            if (fpsRanges?.any { it.upper >= 60 } == true) add(TargetFps.FPS_60)
+            for (target in TargetFps.entries) {
+                val fixed = fpsRanges?.firstOrNull { it.lower == target.fps && it.upper == target.fps }
+                val covering = fpsRanges
+                    ?.filter { it.upper >= target.fps && it.lower <= target.fps }
+                    ?.maxByOrNull { it.lower }
+                val chosen = fixed ?: covering
+                if (chosen != null) {
+                    exactRanges[target] = chosen
+                    add(target)
+                }
+            }
         }.ifEmpty { listOf(TargetFps.FPS_30) }
 
         val zoomState = info.zoomState.value
@@ -879,6 +896,7 @@ class GpsCameraController(
         return CameraCapabilities(
             supportedResolutions = resolutions,
             supportedFps = supportedFps,
+            exactFpsRanges = exactRanges,
             supportsOis = oisModes?.contains(CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE_ON) == true,
             supportsEis = eisModes?.contains(CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE_ON) == true,
             isoRange = if (isoRange != null) isoRange.lower..isoRange.upper else 100..3200,
