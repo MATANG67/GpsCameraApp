@@ -202,6 +202,16 @@ fun CameraScreen(
         )
     }
 
+    // Keep top-bar resolution & FPS synced to what the active lens actually supports
+    LaunchedEffect(capabilities.supportedResolutions, capabilities.supportedFps) {
+        if (capabilities.supportedResolutions.isNotEmpty() && selectedResolution !in capabilities.supportedResolutions) {
+            selectedResolution = capabilities.supportedResolutions.first()
+        }
+        if (capabilities.supportedFps.isNotEmpty() && selectedFps !in capabilities.supportedFps) {
+            selectedFps = capabilities.supportedFps.last()
+        }
+    }
+
     fun updateOverlay(newCfg: com.me.gpscam.model.OverlayConfig) {
         overlayConfig = newCfg
         prefs.saveOverlayConfig(newCfg)
@@ -667,6 +677,7 @@ fun CameraScreen(
             recordAudio = recordAudio,
             showGrid = showGrid,
             location = location,
+            hardwareSummary = capabilities.hardwareSummary,
             onSaveMapsApiKey = {
                 prefs.setMapsApiKey(it)
                 locationRepository.forceRefreshAddress()
