@@ -36,6 +36,7 @@ fun SettingsDialog(
     recordAudio: Boolean,
     showGrid: Boolean,
     location: GpsLocationData,
+    hardwareSummary: String,
     onSaveMapsApiKey: (String) -> Unit,
     onToggleAudio: (Boolean) -> Unit,
     onToggleGrid: (Boolean) -> Unit,
@@ -60,6 +61,15 @@ fun SettingsDialog(
                     fontSize = 12.sp,
                     fontWeight = FontWeight.SemiBold
                 )
+
+                if (hardwareSummary.isNotBlank()) {
+                    Text(
+                        text = hardwareSummary,
+                        color = Color(0xFFFFD60A).copy(alpha = 0.9f),
+                        fontSize = 10.5.sp,
+                        lineHeight = 14.sp
+                    )
+                }
 
                 OutlinedTextField(
                     value = apiKey,
