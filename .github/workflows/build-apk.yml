@@ -36,15 +36,25 @@ jobs:
             exit 1
           fi
 
-      - name: Set up Gradle 8.8
+      - name: Set up Gradle 8.9
         uses: gradle/actions/setup-gradle@v4
         with:
-          gradle-version: "8.8"
+          gradle-version: "8.9"
 
       - name: Build Debug APK
         env:
           MAPS_API_KEY: ${{ secrets.MAPS_API_KEY }}
-        run: gradle assembleDebug --no-daemon --stacktrace
+        run: |
+          set +e
+          gradle assembleDebug --no-daemon > build.log 2>&1
+          STATUS=$?
+          cat build.log
+          if [ $STATUS -ne 0 ]; then
+            grep -E "^e: |FAILURE:|What went wrong|^> |Unresolved|ERROR:|Caused by:" build.log | head -n 30 | while IFS= read -r line; do
+              echo "::error::$line"
+            done
+            exit $STATUS
+          fi
 
       - name: Upload Debug APK artifact
         uses: actions/upload-artifact@v4
