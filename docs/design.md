@@ -1,0 +1,22 @@
+# GPS Camera App (Android) — Design Spec
+
+- **Platform**: Native Android (Kotlin, Jetpack Compose, Material 3)
+- **Min / Target / Compile SDK**: 26 / 35 / 35
+- **Package**: `com.me.gpscam`
+- **Camera Stack**: CameraX 1.4.1 (`Preview`, `ImageCapture` ZSL, `VideoCapture<Recorder>`, `OverlayEffect`) + `Camera2Interop` for direct hardware control:
+  - Dynamic **Resolution** switcher (`4K UHD`, `1080p FHD`, `720p HD`) filtered by device support
+  - Dynamic **FPS** switcher (`24`, `30`, `60 fps`) filtered by `CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES`
+  - **Hardware OIS** toggle (`LENS_OPTICAL_STABILIZATION_MODE_ON/OFF`)
+  - **Inbuilt Photo/Video Stabilization (EIS)** toggle
+  - **Zero/low-lag capture** (`CAPTURE_MODE_ZERO_SHUTTER_LAG` with fallback)
+  - **Pro Mode**: ISO, Shutter Speed, Manual Focus, White Balance, EV compensation, Zoom, Flash/Torch
+- **Location & Maps**:
+  - `FusedLocationProviderClient` (high-accuracy GPS + altitude)
+  - Google Maps Geocoding API (optional key via `local.properties` `MAPS_API_KEY` or in-app Settings)
+  - Seamless offline fallback to Android `Geocoder`
+  - EXIF GPS tagging (lat, lon, altitude, timestamp) on every saved photo
+- **Liquid Glass Overlay Block (No Blur)**:
+  - Translucent tinted fill, crisp hairline specular border, subtle diagonal sheen, **zero Gaussian blur**
+  - Exact same renderer used on live Compose preview, JPEG photo burn-in, and CameraX `OverlayEffect` video burn-in
+  - Default note: `M.E.`
+  - Fully editable live: text opacity, block opacity, text color, block color, border color/opacity/width, sheen intensity, corner radius, box width/shape, padding, font size, font weight, alignment, line spacing, shadow toggle, coordinate format (DD/DMS), altitude unit (m/ft), timestamp format, individual field toggles, editable note, position presets + drag, style presets, and persistence.
