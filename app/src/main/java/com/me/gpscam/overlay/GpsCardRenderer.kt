@@ -16,13 +16,13 @@ import com.me.gpscam.model.OverlayConfig
 import com.me.gpscam.model.OverlayFontWeight
 import com.me.gpscam.model.OverlayPosition
 import com.me.gpscam.model.OverlayTextAlign
+import com.me.gpscam.model.TextEffect
 import kotlin.math.max
 import kotlin.math.roundToInt
 
 /**
  * Draws the Apple-style Liquid Glass GPS tag card directly onto an Android [Canvas].
- * Strictly NO BLUR: crisp translucent tint, diagonal specular sheen, and top-lit hairline rim.
- * Used identically for JPEG photo burn-in and CameraX OverlayEffect video burn-in.
+ * Supports optional frosted depth sheen (when Blur is ON) and all 8 TextEffects.
  */
 object GpsCardRenderer {
 
@@ -36,7 +36,6 @@ object GpsCardRenderer {
     ) {
         if (!config.visible || frameWidth <= 0 || frameHeight <= 0) return
 
-        // Scale relative to a 1080px reference width so photos (4K/12MP) and videos (720p/1080p/4K) match identically
         val scale = frameWidth.coerceAtMost(frameHeight) / 390f
         val margin = 14f * scale
         val maxBoxWidth = (frameWidth * config.boxWidthFraction).coerceAtLeast(180f * scale)
@@ -45,6 +44,7 @@ object GpsCardRenderer {
 
         val textAlpha = (config.textOpacity.coerceIn(0f, 1f) * 255).roundToInt()
         val textColor = withAlpha(config.textColorArgb, textAlpha)
+        val effectColor = withAlpha(config.textEffectColorArgb, textAlpha)
 
         val bodyTypeface = when (config.fontWeight) {
             OverlayFontWeight.NORMAL -> Typeface.create(Typeface.SANS_SERIF, Typeface.NORMAL)
@@ -62,37 +62,51 @@ object GpsCardRenderer {
             OverlayTextAlign.RIGHT -> Layout.Alignment.ALIGN_OPPOSITE
         }
 
-        val shadowRadius = if (config.textShadowEnabled) 3.5f * scale else 0f
-        val shadowDy = if (config.textShadowEnabled) 1.2f * scale else 0f
-        val shadowColor = Color.argb((textAlpha * 0.65f).roundToInt(), 0, 0, 0)
-
         fun makeTextPaint(sizePx: Float, typeface: Typeface): TextPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = textColor
+            color = if (config.textEffect == TextEffect.NEON) withAlpha(Color.WHITE, textAlpha) else textColor
             textSize = sizePx
             this.typeface = typeface
-            if (config.textShadowEnabled) {
-                setShadowLayer(shadowRadius, 0f, shadowDy, shadowColor)
+
+            when (config.textEffect) {
+                TextEffect.GLOW -> setShadowLayer(8f * scale, 0f, 0f, withAlpha(config.textColorArgb, (textAlpha * 0.85f).roundToInt()))
+                TextEffect.NEON -> setShadowLayer(11f * scale, 0f, 0f, withAlpha(config.textEffectColorArgb, (textAlpha * 0.95f).roundToInt()))
+                TextEffect.SHADOW_3D -> setShadowLayer(1.5f * scale, 2.2f * scale, 2.6f * scale, Color.argb((textAlpha * 0.90f).roundToInt(), 0, 0, 0))
+                TextEffect.ECHO -> setShadowLayer(0.5f * scale, 2.8f * scale, 1.8f * scale, withAlpha(config.textEffectColorArgb, (textAlpha * 0.72f).roundToInt()))
+                TextEffect.GRADIENT -> {
+                    shader = LinearGradient(
+                        0f, 0f, contentWidth.toFloat(), 0f,
+                        intArrayOf(
+                            withAlpha(Color.rgb(255, 214, 10), textAlpha),
+                            withAlpha(Color.rgb(255, 107, 107), textAlpha),
+                            effectColor
+                        ),
+                        floatArrayOf(0f, 0.5f, 1f),
+                        Shader.TileMode.CLAMP
+                    )
+                }
+                TextEffect.CHROME -> {
+                    shader = LinearGradient(
+                        0f, -sizePx * 0.8f, 0f, sizePx * 0.25f,
+                        intArrayOf(
+                            withAlpha(Color.WHITE, textAlpha),
+                            withAlpha(Color.rgb(186, 198, 214), textAlpha),
+                            withAlpha(Color.WHITE, textAlpha)
+                        ),
+                        floatArrayOf(0f, 0.5f, 1f),
+                        Shader.TileMode.CLAMP
+                    )
+                }
+                else -> if (config.textShadowEnabled) {
+                    setShadowLayer(3.5f * scale, 0f, 1.2f * scale, Color.argb((textAlpha * 0.65f).roundToInt(), 0, 0, 0))
+                }
             }
         }
 
         val headlinePaint = makeTextPaint(headlineSize, headlineTypeface)
         val bodyPaint = makeTextPaint(bodySize, bodyTypeface)
 
-        val layouts = mutableListOf<StaticLayout>()
-        val gaps = mutableListOf<Float>()
+        val entries = mutableListOf<Triple<String, TextPaint, Float>>()
         val gapPx = (config.lineSpacingMultiplier - 1f).coerceAtLeast(0.05f) * bodySize * 0.65f
-
-        fun addLine(text: String, paint: TextPaint, extraGapAfter: Float = gapPx) {
-            if (text.isBlank()) return
-            val layout = StaticLayout.Builder
-                .obtain(text, 0, text.length, paint, contentWidth)
-                .setAlignment(alignment)
-                .setIncludePad(false)
-                .setLineSpacing(0f, config.lineSpacingMultiplier)
-                .build()
-            layouts.add(layout)
-            gaps.add(extraGapAfter)
-        }
 
         if (config.showHeadline) {
             val flag = if (config.showFlag) location.flagEmoji() else ""
@@ -100,13 +114,13 @@ object GpsCardRenderer {
                 append(location.headline())
                 if (flag.isNotBlank()) append(" ").append(flag)
             }
-            addLine(title, headlinePaint, gapPx * 1.3f)
+            if (title.isNotBlank()) entries.add(Triple(title, headlinePaint, gapPx * 1.3f))
         }
-        if (config.showAddress) {
-            addLine(location.fullAddress, bodyPaint)
+        if (config.showAddress && location.fullAddress.isNotBlank()) {
+            entries.add(Triple(location.fullAddress, bodyPaint, gapPx))
         }
         if (config.showCoordinates) {
-            addLine(config.formatCoordinates(location.latitude, location.longitude), bodyPaint)
+            entries.add(Triple(config.formatCoordinates(location.latitude, location.longitude), bodyPaint, gapPx))
         }
         if (config.showAltitude || (config.showAccuracy && location.accuracyMeters != null)) {
             val parts = buildList {
@@ -115,26 +129,31 @@ object GpsCardRenderer {
                     add(String.format("±%.1f m", location.accuracyMeters))
                 }
             }
-            addLine(parts.joinToString("  •  "), bodyPaint)
+            entries.add(Triple(parts.joinToString("  •  "), bodyPaint, gapPx))
         }
         if (config.showTimestamp) {
-            addLine(config.formatTimestamp(timestampMillis), bodyPaint)
+            entries.add(Triple(config.formatTimestamp(timestampMillis), bodyPaint, gapPx))
         }
         if (config.showNote && config.noteText.isNotBlank()) {
             val noteLine = if (config.showNoteLabel) "Note : ${config.noteText}" else config.noteText
-            addLine(noteLine, bodyPaint, 0f)
+            entries.add(Triple(noteLine, bodyPaint, 0f))
         }
 
-        if (layouts.isEmpty()) return
+        if (entries.isEmpty()) return
+
+        val layouts = entries.map { (text, paint, _) ->
+            StaticLayout.Builder
+                .obtain(text, 0, text.length, paint, contentWidth)
+                .setAlignment(alignment)
+                .setIncludePad(false)
+                .setLineSpacing(0f, config.lineSpacingMultiplier)
+                .build()
+        }
 
         var totalTextHeight = 0f
-        var widestLine = 0f
         layouts.forEachIndexed { idx, layout ->
             totalTextHeight += layout.height
-            if (idx < layouts.lastIndex) totalTextHeight += gaps[idx]
-            for (line in 0 until layout.lineCount) {
-                widestLine = max(widestLine, layout.getLineWidth(line))
-            }
+            if (idx < layouts.lastIndex) totalTextHeight += entries[idx].third
         }
 
         val boxWidth = maxBoxWidth
@@ -187,7 +206,7 @@ object GpsCardRenderer {
             canvas.drawRoundRect(rect, radius, radius, frostPaint)
         }
 
-        // 2. Diagonal Apple-style specular liquid sheen (NO BLUR)
+        // 2. Diagonal Apple-style specular liquid sheen
         if (config.sheenOpacity > 0.005f) {
             val sheenAlphaTop = (config.sheenOpacity.coerceIn(0f, 1f) * 255).roundToInt()
             val sheenAlphaMid = (sheenAlphaTop * 0.18f).roundToInt()
@@ -235,15 +254,47 @@ object GpsCardRenderer {
             )
         }
 
-        // 4. Razor-sharp text layers
+        // 4. Text layers (with Outline / Neon double-pass when selected)
         var y = top + padding
         layouts.forEachIndexed { idx, layout ->
+            val (text, paint, gapAfter) = entries[idx]
             canvas.save()
             canvas.translate(left + padding, y)
+
+            if (config.textEffect == TextEffect.OUTLINE) {
+                val outlinePaint = TextPaint(paint).apply {
+                    shader = null
+                    clearShadowLayer()
+                    style = Paint.Style.STROKE
+                    strokeWidth = 2.6f * scale
+                    strokeJoin = Paint.Join.ROUND
+                    color = Color.argb((textAlpha * 0.88f).roundToInt(), 0, 0, 0)
+                }
+                StaticLayout.Builder
+                    .obtain(text, 0, text.length, outlinePaint, contentWidth)
+                    .setAlignment(alignment)
+                    .setIncludePad(false)
+                    .setLineSpacing(0f, config.lineSpacingMultiplier)
+                    .build()
+                    .draw(canvas)
+            } else if (config.textEffect == TextEffect.NEON) {
+                val glowPaint = TextPaint(paint).apply {
+                    color = withAlpha(config.textEffectColorArgb, textAlpha)
+                    setShadowLayer(14f * scale, 0f, 0f, withAlpha(config.textEffectColorArgb, textAlpha))
+                }
+                StaticLayout.Builder
+                    .obtain(text, 0, text.length, glowPaint, contentWidth)
+                    .setAlignment(alignment)
+                    .setIncludePad(false)
+                    .setLineSpacing(0f, config.lineSpacingMultiplier)
+                    .build()
+                    .draw(canvas)
+            }
+
             layout.draw(canvas)
             canvas.restore()
             y += layout.height
-            if (idx < layouts.lastIndex) y += gaps[idx]
+            if (idx < layouts.lastIndex) y += gapAfter
         }
     }
 
