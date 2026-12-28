@@ -159,12 +159,33 @@ object GpsCardRenderer {
         val rect = RectF(left, top, left + boxWidth, top + boxHeight)
         val radius = config.cornerRadiusDp * scale
 
-        // 1. Translucent liquid glass fill (NO BLUR)
+        // 1. Translucent liquid glass fill
+        val baseAlpha = config.blockOpacity.coerceIn(0f, 1f)
+        val effectiveFillAlpha = if (config.blurEnabled) (baseAlpha + 0.14f).coerceAtMost(0.92f) else baseAlpha
         val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.FILL
-            color = withAlpha(config.blockColorArgb, (config.blockOpacity.coerceIn(0f, 1f) * 255).roundToInt())
+            color = withAlpha(config.blockColorArgb, (effectiveFillAlpha * 255).roundToInt())
         }
         canvas.drawRoundRect(rect, radius, radius, fillPaint)
+
+        // 1b. Optional frosted depth sheen when Blur is toggled ON
+        if (config.blurEnabled) {
+            val frostStrength = (config.blurRadiusDp / 30f).coerceIn(0.25f, 1f)
+            val frostPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                style = Paint.Style.FILL
+                shader = LinearGradient(
+                    rect.left, rect.top, rect.left, rect.bottom,
+                    intArrayOf(
+                        Color.argb((42 * frostStrength).roundToInt(), 255, 255, 255),
+                        Color.argb((14 * frostStrength).roundToInt(), 255, 255, 255),
+                        Color.argb((30 * frostStrength).roundToInt(), 255, 255, 255)
+                    ),
+                    floatArrayOf(0f, 0.5f, 1f),
+                    Shader.TileMode.CLAMP
+                )
+            }
+            canvas.drawRoundRect(rect, radius, radius, frostPaint)
+        }
 
         // 2. Diagonal Apple-style specular liquid sheen (NO BLUR)
         if (config.sheenOpacity > 0.005f) {
