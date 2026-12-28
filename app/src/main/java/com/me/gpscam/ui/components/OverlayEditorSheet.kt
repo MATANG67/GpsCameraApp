@@ -220,6 +220,22 @@ private fun StyleTab(config: OverlayConfig, onChange: (OverlayConfig) -> Unit) {
         ) { onChange(config.copy(blurRadiusDp = it)) }
     }
 
+    SectionLabel("Text Effects")
+    ChipRow(
+        items = com.me.gpscam.model.TextEffect.entries,
+        selected = config.textEffect,
+        label = { it.label }
+    ) { onChange(config.copy(textEffect = it)) }
+
+    if (config.textEffect == com.me.gpscam.model.TextEffect.NEON ||
+        config.textEffect == com.me.gpscam.model.TextEffect.GRADIENT ||
+        config.textEffect == com.me.gpscam.model.TextEffect.ECHO
+    ) {
+        ColorPickerRow("Effect Color", config.textEffectColorArgb) {
+            onChange(config.copy(textEffectColorArgb = it))
+        }
+    }
+
     SectionLabel("Liquid Glass Presets")
     Row(
         modifier = Modifier.horizontalScroll(rememberScrollState()),
