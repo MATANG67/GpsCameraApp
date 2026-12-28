@@ -46,6 +46,10 @@ class OverlayPrefs(context: Context) {
             ) { def.textAlign },
             lineSpacingMultiplier = prefs.getFloat("lineSpacingMultiplier", def.lineSpacingMultiplier),
             textShadowEnabled = prefs.getBoolean("textShadowEnabled", def.textShadowEnabled),
+            textEffect = com.me.gpscam.model.TextEffect.entries.getOrElse(
+                prefs.getInt("textEffect", def.textEffect.ordinal)
+            ) { def.textEffect },
+            textEffectColorArgb = prefs.getInt("textEffectColorArgb", def.textEffectColorArgb),
             showHeadline = prefs.getBoolean("showHeadline", def.showHeadline),
             showFlag = prefs.getBoolean("showFlag", def.showFlag),
             showAddress = prefs.getBoolean("showAddress", def.showAddress),
@@ -93,6 +97,8 @@ class OverlayPrefs(context: Context) {
             .putInt("textAlign", c.textAlign.ordinal)
             .putFloat("lineSpacingMultiplier", c.lineSpacingMultiplier)
             .putBoolean("textShadowEnabled", c.textShadowEnabled)
+            .putInt("textEffect", c.textEffect.ordinal)
+            .putInt("textEffectColorArgb", c.textEffectColorArgb)
             .putBoolean("showHeadline", c.showHeadline)
             .putBoolean("showFlag", c.showFlag)
             .putBoolean("showAddress", c.showAddress)
