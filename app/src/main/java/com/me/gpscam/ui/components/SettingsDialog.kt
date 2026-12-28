@@ -2,10 +2,15 @@ package com.me.gpscam.ui.components
 
 import android.content.Intent
 import android.net.Uri
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -28,6 +33,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.me.gpscam.audio.ShutterSound
 import com.me.gpscam.model.GpsLocationData
 
 @Composable
@@ -35,11 +41,14 @@ fun SettingsDialog(
     initialMapsApiKey: String,
     recordAudio: Boolean,
     showGrid: Boolean,
+    selectedShutterSound: ShutterSound,
     location: GpsLocationData,
     hardwareSummary: String,
     onSaveMapsApiKey: (String) -> Unit,
     onToggleAudio: (Boolean) -> Unit,
     onToggleGrid: (Boolean) -> Unit,
+    onSelectShutterSound: (ShutterSound) -> Unit,
+    onTestShutterSound: (ShutterSound) -> Unit,
     onRefreshGps: () -> Unit,
     onDismiss: () -> Unit
 ) {
@@ -48,11 +57,11 @@ fun SettingsDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        containerColor = Color(0xFF181C24),
+        containerColor = Color(0xFF141822).copy(alpha = 0.92f),
         titleContentColor = Color.White,
         textContentColor = Color.White,
-        shape = RoundedCornerShape(20.dp),
-        title = { Text("Camera & Google Maps Settings", fontSize = 18.sp, fontWeight = FontWeight.Bold) },
+        shape = RoundedCornerShape(24.dp),
+        title = { Text("Camera & Liquid Glass Settings", fontSize = 18.sp, fontWeight = FontWeight.Bold) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Text(
@@ -63,12 +72,65 @@ fun SettingsDialog(
                 )
 
                 if (hardwareSummary.isNotBlank()) {
-                    Text(
-                        text = hardwareSummary,
-                        color = Color(0xFFFFD60A).copy(alpha = 0.9f),
-                        fontSize = 10.5.sp,
-                        lineHeight = 14.sp
-                    )
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .liquidGlass(
+                                shape = RoundedCornerShape(14.dp),
+                                tintColor = Color(0xFFFFD60A),
+                                tintAlpha = 0.08f,
+                                sheenAlpha = 0.10f,
+                                borderAlpha = 0.28f
+                            )
+                            .padding(10.dp)
+                    ) {
+                        Text(
+                            text = hardwareSummary,
+                            color = Color(0xFFFFD60A).copy(alpha = 0.95f),
+                            fontSize = 10.5.sp,
+                            lineHeight = 14.sp
+                        )
+                    }
+                }
+
+                // Shutter Sound Picker
+                Text(
+                    text = "Shutter Sound (tap to preview)",
+                    color = Color.White.copy(alpha = 0.85f),
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    ShutterSound.entries.forEach { sound ->
+                        val active = sound == selectedShutterSound
+                        Box(
+                            modifier = Modifier
+                                .liquidGlass(
+                                    shape = RoundedCornerShape(12.dp),
+                                    tintColor = if (active) Color(0xFFFFD60A) else Color.White,
+                                    tintAlpha = if (active) 0.88f else 0.10f,
+                                    sheenAlpha = 0.18f,
+                                    borderAlpha = if (active) 0.7f else 0.28f
+                                )
+                                .clickable {
+                                    onSelectShutterSound(sound)
+                                    onTestShutterSound(sound)
+                                }
+                                .padding(horizontal = 10.dp, vertical = 6.dp)
+                        ) {
+                            Text(
+                                text = sound.label,
+                                color = if (active) Color.Black else Color.White,
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                    }
                 }
 
                 OutlinedTextField(
@@ -84,12 +146,6 @@ fun SettingsDialog(
                         unfocusedTextColor = Color.White
                     ),
                     modifier = Modifier.fillMaxWidth()
-                )
-
-                Text(
-                    text = "With a Google Maps key, Plus Codes & live Maps addresses are fetched directly. Without a key, Android's built-in GPS geocoder runs automatically.",
-                    color = Color.White.copy(alpha = 0.65f),
-                    fontSize = 11.sp
                 )
 
                 Row(
