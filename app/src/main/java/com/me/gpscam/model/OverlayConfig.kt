@@ -53,7 +53,9 @@ data class OverlayConfig(
     val borderColorArgb: Int = Color.WHITE,
     val borderOpacity: Float = 0.42f,
     val borderWidthDp: Float = 1.2f,
-    val sheenOpacity: Float = 0.16f, // Liquid glass diagonal reflection, no blur
+    val sheenOpacity: Float = 0.20f, // Liquid glass diagonal reflection
+    val blurEnabled: Boolean = false, // Optional frosted blur inside the GPS box
+    val blurRadiusDp: Float = 14f,
 
     // Shape & Layout
     val cornerRadiusDp: Float = 16f,
