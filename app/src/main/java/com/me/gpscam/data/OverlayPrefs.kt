@@ -4,6 +4,7 @@ import android.content.Context
 import com.me.gpscam.BuildConfig
 import com.me.gpscam.audio.ShutterSound
 import com.me.gpscam.model.AltitudeUnit
+import com.me.gpscam.model.AspectRatioOption
 import com.me.gpscam.model.CoordFormat
 import com.me.gpscam.model.OverlayConfig
 import com.me.gpscam.model.OverlayFontWeight
@@ -126,5 +127,29 @@ class OverlayPrefs(context: Context) {
 
     fun setShutterSound(sound: ShutterSound) {
         prefs.edit().putInt("shutter_sound", sound.ordinal).apply()
+    }
+
+    fun getAspectRatio(): AspectRatioOption {
+        val idx = prefs.getInt("aspect_ratio", AspectRatioOption.RATIO_4_3.ordinal)
+        return AspectRatioOption.entries.getOrElse(idx) { AspectRatioOption.RATIO_4_3 }
+    }
+
+    fun setAspectRatio(ratio: AspectRatioOption) {
+        prefs.edit().putInt("aspect_ratio", ratio.ordinal).apply()
+    }
+
+    fun getAutoTracking(): Boolean = prefs.getBoolean("auto_tracking", true)
+    fun setAutoTracking(enabled: Boolean) {
+        prefs.edit().putBoolean("auto_tracking", enabled).apply()
+    }
+
+    fun getSelfieHelper(): Boolean = prefs.getBoolean("selfie_helper", true)
+    fun setSelfieHelper(enabled: Boolean) {
+        prefs.edit().putBoolean("selfie_helper", enabled).apply()
+    }
+
+    fun getShowHistogram(): Boolean = prefs.getBoolean("show_histogram", true)
+    fun setShowHistogram(enabled: Boolean) {
+        prefs.edit().putBoolean("show_histogram", enabled).apply()
     }
 }
