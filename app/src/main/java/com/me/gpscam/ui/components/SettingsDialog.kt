@@ -9,9 +9,11 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -34,6 +36,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.me.gpscam.audio.ShutterSound
+import com.me.gpscam.model.AspectRatioOption
 import com.me.gpscam.model.GpsLocationData
 
 @Composable
@@ -41,12 +44,20 @@ fun SettingsDialog(
     initialMapsApiKey: String,
     recordAudio: Boolean,
     showGrid: Boolean,
+    selectedAspectRatio: AspectRatioOption,
+    autoTrackingEnabled: Boolean,
+    selfieHelperEnabled: Boolean,
+    showHistogram: Boolean,
     selectedShutterSound: ShutterSound,
     location: GpsLocationData,
     hardwareSummary: String,
     onSaveMapsApiKey: (String) -> Unit,
     onToggleAudio: (Boolean) -> Unit,
     onToggleGrid: (Boolean) -> Unit,
+    onSelectAspectRatio: (AspectRatioOption) -> Unit,
+    onToggleAutoTracking: (Boolean) -> Unit,
+    onToggleSelfieHelper: (Boolean) -> Unit,
+    onToggleHistogram: (Boolean) -> Unit,
     onSelectShutterSound: (ShutterSound) -> Unit,
     onTestShutterSound: (ShutterSound) -> Unit,
     onRefreshGps: () -> Unit,
@@ -57,13 +68,19 @@ fun SettingsDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        containerColor = Color(0xFF141822).copy(alpha = 0.92f),
+        containerColor = Color(0xFF141822).copy(alpha = 0.94f),
         titleContentColor = Color.White,
         textContentColor = Color.White,
         shape = RoundedCornerShape(24.dp),
-        title = { Text("Camera & Liquid Glass Settings", fontSize = 18.sp, fontWeight = FontWeight.Bold) },
+        title = { Text("GPYES CAMRA Settings", fontSize = 18.sp, fontWeight = FontWeight.Bold) },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 440.dp)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
                 Text(
                     text = "Address source: ${location.source}",
                     color = Color(0xFF64D2FF),
@@ -79,7 +96,7 @@ fun SettingsDialog(
                                 shape = RoundedCornerShape(14.dp),
                                 tintColor = Color(0xFFFFD60A),
                                 tintAlpha = 0.08f,
-                                sheenAlpha = 0.10f,
+                                sheenAlpha = 0.12f,
                                 borderAlpha = 0.28f
                             )
                             .padding(10.dp)
@@ -93,7 +110,44 @@ fun SettingsDialog(
                     }
                 }
 
-                // Shutter Sound Picker
+                // Aspect Ratio selector (16:9, 9:16, 4:3, Open Gate)
+                Text(
+                    text = "Aspect Ratio",
+                    color = Color.White.copy(alpha = 0.85f),
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    AspectRatioOption.entries.forEach { ratio ->
+                        val active = ratio == selectedAspectRatio
+                        Box(
+                            modifier = Modifier
+                                .liquidGlass(
+                                    shape = RoundedCornerShape(12.dp),
+                                    tintColor = if (active) Color(0xFFFFD60A) else Color.White,
+                                    tintAlpha = if (active) 0.88f else 0.10f,
+                                    sheenAlpha = 0.18f,
+                                    borderAlpha = if (active) 0.7f else 0.28f
+                                )
+                                .clickable { onSelectAspectRatio(ratio) }
+                                .padding(horizontal = 10.dp, vertical = 6.dp)
+                        ) {
+                            Text(
+                                text = ratio.label,
+                                color = if (active) Color.Black else Color.White,
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                    }
+                }
+
+                // Shutter Sound selector
                 Text(
                     text = "Shutter Sound (tap to preview)",
                     color = Color.White.copy(alpha = 0.85f),
@@ -133,6 +187,12 @@ fun SettingsDialog(
                     }
                 }
 
+                SettingSwitch("Auto Tracking & AF Lock (Video)", autoTrackingEnabled, onToggleAutoTracking)
+                SettingSwitch("Selfie Helper (Auto-Size Box)", selfieHelperEnabled, onToggleSelfieHelper)
+                SettingSwitch("Histogram in Pro Mode", showHistogram, onToggleHistogram)
+                SettingSwitch("Record Video Audio", recordAudio, onToggleAudio)
+                SettingSwitch("Composition Grid (3×3)", showGrid, onToggleGrid)
+
                 OutlinedTextField(
                     value = apiKey,
                     onValueChange = { apiKey = it },
@@ -147,38 +207,6 @@ fun SettingsDialog(
                     ),
                     modifier = Modifier.fillMaxWidth()
                 )
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text("Record Video Audio", color = Color.White, fontSize = 13.sp)
-                    Switch(
-                        checked = recordAudio,
-                        onCheckedChange = onToggleAudio,
-                        colors = SwitchDefaults.colors(
-                            checkedThumbColor = Color.Black,
-                            checkedTrackColor = Color(0xFFFFD60A)
-                        )
-                    )
-                }
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text("Composition Grid (3×3)", color = Color.White, fontSize = 13.sp)
-                    Switch(
-                        checked = showGrid,
-                        onCheckedChange = onToggleGrid,
-                        colors = SwitchDefaults.colors(
-                            checkedThumbColor = Color.Black,
-                            checkedTrackColor = Color(0xFFFFD60A)
-                        )
-                    )
-                }
 
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Button(
@@ -232,4 +260,26 @@ fun SettingsDialog(
             }
         }
     )
+}
+
+@Composable
+private fun SettingSwitch(label: String, checked: Boolean, onChange: (Boolean) -> Unit) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable { onChange(!checked) }
+            .padding(vertical = 2.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(label, color = Color.White, fontSize = 12.5.sp)
+        Switch(
+            checked = checked,
+            onCheckedChange = onChange,
+            colors = SwitchDefaults.colors(
+                checkedThumbColor = Color.Black,
+                checkedTrackColor = Color(0xFFFFD60A)
+            )
+        )
+    }
 }
