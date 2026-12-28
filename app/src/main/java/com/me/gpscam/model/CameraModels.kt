@@ -3,7 +3,114 @@ package com.me.gpscam.model
 import android.hardware.camera2.CaptureRequest
 import android.util.Range
 
-enum class CaptureMode { PHOTO, VIDEO }
+enum class CaptureMode(val label: String) {
+    PHOTO("PHOTO"),
+    VIDEO("VIDEO"),
+    PORTRAIT("PORTRAIT"),
+    GROUP("GROUP"),
+    NIGHT("NIGHT"),
+    HI_RES("HI-RES")
+}
+
+enum class AspectRatioOption(val label: String) {
+    RATIO_16_9("16:9"),
+    RATIO_9_16("9:16"),
+    RATIO_4_3("4:3"),
+    OPEN_GATE("Open Gate")
+}
+
+enum class CameraFilter(val label: String, val matrix: FloatArray) {
+    NONE(
+        "Normal",
+        floatArrayOf(
+            1f, 0f, 0f, 0f, 0f,
+            0f, 1f, 0f, 0f, 0f,
+            0f, 0f, 1f, 0f, 0f,
+            0f, 0f, 0f, 1f, 0f
+        )
+    ),
+    VIVID(
+        "Vivid",
+        floatArrayOf(
+            1.25f, 0f, 0f, 0f, 5f,
+            0f, 1.22f, 0f, 0f, 5f,
+            0f, 0f, 1.25f, 0f, 5f,
+            0f, 0f, 0f, 1f, 0f
+        )
+    ),
+    WARM(
+        "Warm",
+        floatArrayOf(
+            1.15f, 0f, 0f, 0f, 12f,
+            0f, 1.04f, 0f, 0f, 4f,
+            0f, 0f, 0.88f, 0f, -6f,
+            0f, 0f, 0f, 1f, 0f
+        )
+    ),
+    COOL(
+        "Cool",
+        floatArrayOf(
+            0.90f, 0f, 0f, 0f, -6f,
+            0f, 1.02f, 0f, 0f, 2f,
+            0f, 0f, 1.18f, 0f, 14f,
+            0f, 0f, 0f, 1f, 0f
+        )
+    ),
+    BW(
+        "B&W",
+        floatArrayOf(
+            0.299f, 0.587f, 0.114f, 0f, 0f,
+            0.299f, 0.587f, 0.114f, 0f, 0f,
+            0.299f, 0.587f, 0.114f, 0f, 0f,
+            0f, 0f, 0f, 1f, 0f
+        )
+    ),
+    NOIR(
+        "Noir",
+        floatArrayOf(
+            0.42f, 0.78f, 0.14f, 0f, -38f,
+            0.42f, 0.78f, 0.14f, 0f, -38f,
+            0.42f, 0.78f, 0.14f, 0f, -38f,
+            0f, 0f, 0f, 1f, 0f
+        )
+    ),
+    CINEMA(
+        "Cinema",
+        floatArrayOf(
+            1.08f, 0.05f, 0f, 0f, -8f,
+            0f, 1.02f, 0.04f, 0f, -4f,
+            0f, 0.06f, 1.12f, 0f, 10f,
+            0f, 0f, 0f, 1f, 0f
+        )
+    ),
+    VINTAGE(
+        "Vintage",
+        floatArrayOf(
+            0.95f, 0.25f, 0.08f, 0f, 14f,
+            0.12f, 0.88f, 0.08f, 0f, 10f,
+            0.05f, 0.18f, 0.68f, 0f, 6f,
+            0f, 0f, 0f, 1f, 0f
+        )
+    ),
+    GOLDEN(
+        "Golden",
+        floatArrayOf(
+            1.22f, 0.08f, 0f, 0f, 16f,
+            0.04f, 1.08f, 0f, 0f, 8f,
+            0f, 0f, 0.78f, 0f, -10f,
+            0f, 0f, 0f, 1f, 0f
+        )
+    ),
+    CYBER(
+        "Cyber",
+        floatArrayOf(
+            1.15f, 0f, 0.15f, 0f, 4f,
+            0f, 0.92f, 0.10f, 0f, -4f,
+            0.12f, 0f, 1.32f, 0f, 18f,
+            0f, 0f, 0f, 1f, 0f
+        )
+    )
+}
 
 enum class VideoResolution(val label: String, val shortLabel: String, val width: Int, val height: Int) {
     UHD_8K("8K UHD (7680×4320)", "8K", 7680, 4320),
@@ -60,6 +167,13 @@ data class CameraLens(
     val isPhysicalSubId: Boolean = false
 )
 
+data class HistogramData(
+    val luma: FloatArray = FloatArray(48),
+    val red: FloatArray = FloatArray(48),
+    val green: FloatArray = FloatArray(48),
+    val blue: FloatArray = FloatArray(48)
+)
+
 data class CameraCapabilities(
     val supportedResolutions: List<VideoResolution> = listOf(VideoResolution.FHD_1080P),
     val supportedFps: List<TargetFps> = listOf(TargetFps.FPS_30),
@@ -67,8 +181,9 @@ data class CameraCapabilities(
     val supportsOis: Boolean = false,
     val supportsEis: Boolean = false,
     val supportsRaw: Boolean = false,
+    val maxPhotoSizeLabel: String = "",
     val isoRange: IntRange = 100..3200,
-    val exposureTimeRangeNs: LongRange = 250_000L..1_000_000_000L, // 1/4000s to 1s
+    val exposureTimeRangeNs: LongRange = 250_000L..1_000_000_000L,
     val minFocusDistance: Float = 0f,
     val evRange: IntRange = -6..6,
     val evStep: Float = 1f / 3f,
@@ -81,10 +196,11 @@ data class CameraCapabilities(
 data class ProSettings(
     val enabled: Boolean = false,
     val rawEnabled: Boolean = false,
+    val showHistogram: Boolean = true,
     val autoIso: Boolean = true,
     val iso: Int = 400,
     val autoShutter: Boolean = true,
-    val shutterNs: Long = 16_666_666L, // 1/60s
+    val shutterNs: Long = 16_666_666L,
     val autoFocus: Boolean = true,
     val focusDistance: Float = 0f,
     val whiteBalance: WhiteBalanceOption = WhiteBalanceOption.AUTO,
@@ -108,7 +224,7 @@ data class GpsLocationData(
     val country: String = "",
     val countryCode: String = "",
     val fullAddress: String = "Locating via GPS…",
-    val source: String = "GPS", // "Google Maps" or "GPS" or "Offline"
+    val source: String = "GPS",
     val timestampMillis: Long = System.currentTimeMillis()
 ) {
     val hasFix: Boolean get() = latitude != null && longitude != null
