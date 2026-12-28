@@ -210,7 +210,17 @@ fun OverlayEditorSheet(
 private fun StyleTab(config: OverlayConfig, onChange: (OverlayConfig) -> Unit) {
     ToggleRow("Show GPS Card", config.visible) { onChange(config.copy(visible = it)) }
 
-    SectionLabel("Liquid Glass Presets (No Blur)")
+    ToggleRow("Box Blur Effect", config.blurEnabled) { onChange(config.copy(blurEnabled = it)) }
+    if (config.blurEnabled) {
+        SliderControl(
+            label = "Blur Strength",
+            value = config.blurRadiusDp,
+            valueText = "${config.blurRadiusDp.roundToInt()} dp",
+            range = 2f..30f
+        ) { onChange(config.copy(blurRadiusDp = it)) }
+    }
+
+    SectionLabel("Liquid Glass Presets")
     Row(
         modifier = Modifier.horizontalScroll(rememberScrollState()),
         horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -218,9 +228,13 @@ private fun StyleTab(config: OverlayConfig, onChange: (OverlayConfig) -> Unit) {
         DefaultOverlayPresets.forEach { preset ->
             Box(
                 modifier = Modifier
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(Color.White.copy(alpha = 0.1f))
-                    .border(1.dp, Color.White.copy(alpha = 0.25f), RoundedCornerShape(10.dp))
+                    .liquidGlass(
+                        shape = RoundedCornerShape(12.dp),
+                        tintColor = Color.White,
+                        tintAlpha = 0.08f,
+                        sheenAlpha = 0.16f,
+                        borderAlpha = 0.35f
+                    )
                     .clickable { onChange(preset.apply(config)) }
                     .padding(horizontal = 12.dp, vertical = 8.dp)
             ) {
