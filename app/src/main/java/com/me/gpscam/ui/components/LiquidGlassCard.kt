@@ -304,7 +304,6 @@ private fun StyledEffectText(
                     text = text,
                     style = style.copy(
                         color = Color.Black.copy(alpha = 0.85f * textAlpha),
-                        brush = null,
                         shadow = null,
                         drawStyle = Stroke(width = 3.2f, join = StrokeJoin.Round)
                     ),
