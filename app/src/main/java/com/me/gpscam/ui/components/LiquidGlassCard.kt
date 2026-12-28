@@ -22,6 +22,8 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shadow
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -31,10 +33,12 @@ import com.me.gpscam.model.GpsLocationData
 import com.me.gpscam.model.OverlayConfig
 import com.me.gpscam.model.OverlayFontWeight
 import com.me.gpscam.model.OverlayTextAlign
+import com.me.gpscam.model.TextEffect
 
 /**
  * Apple-style Liquid Glass GPS tag card rendered in Jetpack Compose.
- * Supports optional Blur ON/OFF + Blur Strength on the glass layer ONLY (text stays razor-sharp!).
+ * Supports optional Blur ON/OFF + Blur Strength on the glass layer ONLY,
+ * plus 8 crisp Text Effects rendered on razor-sharp foreground text.
  */
 @Composable
 fun LiquidGlassCard(
@@ -51,7 +55,9 @@ fun LiquidGlassCard(
         (baseAlpha + 0.14f).coerceAtMost(0.92f)
     } else baseAlpha
     val fillColor = Color(config.blockColorArgb).copy(alpha = fillAlpha)
-    val textColor = Color(config.textColorArgb).copy(alpha = config.textOpacity.coerceIn(0f, 1f))
+    val textAlpha = config.textOpacity.coerceIn(0f, 1f)
+    val textColor = Color(config.textColorArgb).copy(alpha = textAlpha)
+    val effectColor = Color(config.textEffectColorArgb).copy(alpha = textAlpha)
     val borderBase = Color(config.borderColorArgb)
     val bAlpha = config.borderOpacity.coerceIn(0f, 1f)
     val sheenAlpha = config.sheenOpacity.coerceIn(0f, 1f)
@@ -72,31 +78,97 @@ fun LiquidGlassCard(
         OverlayFontWeight.BOLD -> FontWeight.Bold
     }
 
-    val shadow = if (config.textShadowEnabled) {
-        Shadow(
-            color = Color.Black.copy(alpha = 0.65f * config.textOpacity.coerceIn(0f, 1f)),
-            offset = Offset(0f, 1.5f),
-            blurRadius = 3f
+    val effectShadow = when (config.textEffect) {
+        TextEffect.GLOW -> Shadow(
+            color = textColor.copy(alpha = 0.85f * textAlpha),
+            offset = Offset.Zero,
+            blurRadius = 10f
         )
-    } else null
+        TextEffect.NEON -> Shadow(
+            color = effectColor.copy(alpha = 0.95f * textAlpha),
+            offset = Offset.Zero,
+            blurRadius = 14f
+        )
+        TextEffect.SHADOW_3D -> Shadow(
+            color = Color.Black.copy(alpha = 0.88f * textAlpha),
+            offset = Offset(2.5f, 3f),
+            blurRadius = 1.5f
+        )
+        TextEffect.ECHO -> Shadow(
+            color = effectColor.copy(alpha = 0.72f * textAlpha),
+            offset = Offset(3.5f, 2f),
+            blurRadius = 0f
+        )
+        else -> if (config.textShadowEnabled) {
+            Shadow(
+                color = Color.Black.copy(alpha = 0.65f * textAlpha),
+                offset = Offset(0f, 1.5f),
+                blurRadius = 3f
+            )
+        } else null
+    }
 
-    val bodyStyle = TextStyle(
-        color = textColor,
-        fontSize = config.fontSizeSp.sp,
-        fontWeight = fontWeight,
-        lineHeight = (config.fontSizeSp * config.lineSpacingMultiplier).sp,
-        textAlign = textAlign,
-        shadow = shadow
-    )
+    val textBrush: Brush? = when (config.textEffect) {
+        TextEffect.GRADIENT -> Brush.horizontalGradient(
+            colors = listOf(
+                Color(0xFFFFD60A).copy(alpha = textAlpha),
+                Color(0xFFFF6B6B).copy(alpha = textAlpha),
+                effectColor
+            )
+        )
+        TextEffect.CHROME -> Brush.verticalGradient(
+            colors = listOf(
+                Color.White.copy(alpha = textAlpha),
+                Color(0xFFBAC6D6).copy(alpha = textAlpha),
+                Color.White.copy(alpha = textAlpha)
+            )
+        )
+        else -> null
+    }
 
-    val headlineStyle = TextStyle(
-        color = textColor,
-        fontSize = (config.fontSizeSp * config.headlineScale).sp,
-        fontWeight = FontWeight.Bold,
-        lineHeight = (config.fontSizeSp * config.headlineScale * 1.18f).sp,
-        textAlign = textAlign,
-        shadow = shadow
-    )
+    val displayColor = if (config.textEffect == TextEffect.NEON) {
+        Color.White.copy(alpha = textAlpha)
+    } else textColor
+
+    val bodyStyle = if (textBrush != null) {
+        TextStyle(
+            brush = textBrush,
+            fontSize = config.fontSizeSp.sp,
+            fontWeight = fontWeight,
+            lineHeight = (config.fontSizeSp * config.lineSpacingMultiplier).sp,
+            textAlign = textAlign,
+            shadow = effectShadow
+        )
+    } else {
+        TextStyle(
+            color = displayColor,
+            fontSize = config.fontSizeSp.sp,
+            fontWeight = fontWeight,
+            lineHeight = (config.fontSizeSp * config.lineSpacingMultiplier).sp,
+            textAlign = textAlign,
+            shadow = effectShadow
+        )
+    }
+
+    val headlineStyle = if (textBrush != null) {
+        TextStyle(
+            brush = textBrush,
+            fontSize = (config.fontSizeSp * config.headlineScale).sp,
+            fontWeight = FontWeight.Bold,
+            lineHeight = (config.fontSizeSp * config.headlineScale * 1.18f).sp,
+            textAlign = textAlign,
+            shadow = effectShadow
+        )
+    } else {
+        TextStyle(
+            color = displayColor,
+            fontSize = (config.fontSizeSp * config.headlineScale).sp,
+            fontWeight = FontWeight.Bold,
+            lineHeight = (config.fontSizeSp * config.headlineScale * 1.18f).sp,
+            textAlign = textAlign,
+            shadow = effectShadow
+        )
+    }
 
     val borderBrush = Brush.verticalGradient(
         colors = listOf(
@@ -118,7 +190,6 @@ fun LiquidGlassCard(
                 }
             )
     ) {
-        // Glass backdrop layer (separately blurred when Blur is ON so text stays crisp!)
         val backdropBlurMod = if (config.blurEnabled && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             Modifier.blur(
                 radius = config.blurRadiusDp.coerceIn(0f, 30f).dp,
@@ -132,7 +203,6 @@ fun LiquidGlassCard(
                 .then(backdropBlurMod)
                 .background(fillColor)
                 .drawBehind {
-                    // Multi-layered frosted depth sheen when blur is ON
                     if (config.blurEnabled) {
                         drawRect(
                             brush = Brush.verticalGradient(
@@ -144,7 +214,6 @@ fun LiquidGlassCard(
                             )
                         )
                     }
-                    // Apple-style diagonal liquid specular reflection
                     if (sheenAlpha > 0.005f) {
                         drawRect(
                             brush = Brush.linearGradient(
@@ -162,7 +231,6 @@ fun LiquidGlassCard(
                 }
         )
 
-        // Sharp foreground text layer (never blurred)
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -177,20 +245,19 @@ fun LiquidGlassCard(
                     append(location.headline())
                     if (flag.isNotBlank()) append(" ").append(flag)
                 }
-                Text(text = title, style = headlineStyle, modifier = Modifier.fillMaxWidth())
+                StyledEffectText(title, headlineStyle, config.textEffect, effectColor, textAlpha)
                 Spacer(Modifier.height(gapDp * 1.2f))
             }
 
             if (config.showAddress && location.fullAddress.isNotBlank()) {
-                Text(text = location.fullAddress, style = bodyStyle, modifier = Modifier.fillMaxWidth())
+                StyledEffectText(location.fullAddress, bodyStyle, config.textEffect, effectColor, textAlpha)
                 Spacer(Modifier.height(gapDp))
             }
 
             if (config.showCoordinates) {
-                Text(
-                    text = config.formatCoordinates(location.latitude, location.longitude),
-                    style = bodyStyle,
-                    modifier = Modifier.fillMaxWidth()
+                StyledEffectText(
+                    config.formatCoordinates(location.latitude, location.longitude),
+                    bodyStyle, config.textEffect, effectColor, textAlpha
                 )
                 Spacer(Modifier.height(gapDp))
             }
@@ -202,23 +269,69 @@ fun LiquidGlassCard(
                         add(String.format("±%.1f m", location.accuracyMeters))
                     }
                 }.joinToString("  •  ")
-                Text(text = line, style = bodyStyle, modifier = Modifier.fillMaxWidth())
+                StyledEffectText(line, bodyStyle, config.textEffect, effectColor, textAlpha)
                 Spacer(Modifier.height(gapDp))
             }
 
             if (config.showTimestamp) {
-                Text(
-                    text = config.formatTimestamp(timestampMillis),
-                    style = bodyStyle,
-                    modifier = Modifier.fillMaxWidth()
+                StyledEffectText(
+                    config.formatTimestamp(timestampMillis),
+                    bodyStyle, config.textEffect, effectColor, textAlpha
                 )
                 Spacer(Modifier.height(gapDp))
             }
 
             if (config.showNote && config.noteText.isNotBlank()) {
                 val noteLine = if (config.showNoteLabel) "Note : ${config.noteText}" else config.noteText
-                Text(text = noteLine, style = bodyStyle, modifier = Modifier.fillMaxWidth())
+                StyledEffectText(noteLine, bodyStyle, config.textEffect, effectColor, textAlpha)
             }
+        }
+    }
+}
+
+@Composable
+private fun StyledEffectText(
+    text: String,
+    style: TextStyle,
+    effect: TextEffect,
+    effectColor: Color,
+    textAlpha: Float
+) {
+    when (effect) {
+        TextEffect.OUTLINE -> {
+            Box(modifier = Modifier.fillMaxWidth()) {
+                Text(
+                    text = text,
+                    style = style.copy(
+                        color = Color.Black.copy(alpha = 0.85f * textAlpha),
+                        brush = null,
+                        shadow = null,
+                        drawStyle = Stroke(width = 3.2f, join = StrokeJoin.Round)
+                    ),
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Text(text = text, style = style, modifier = Modifier.fillMaxWidth())
+            }
+        }
+        TextEffect.NEON -> {
+            Box(modifier = Modifier.fillMaxWidth()) {
+                Text(
+                    text = text,
+                    style = style.copy(
+                        color = effectColor,
+                        shadow = Shadow(
+                            color = effectColor.copy(alpha = 0.95f),
+                            offset = Offset.Zero,
+                            blurRadius = 18f
+                        )
+                    ),
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Text(text = text, style = style, modifier = Modifier.fillMaxWidth())
+            }
+        }
+        else -> {
+            Text(text = text, style = style, modifier = Modifier.fillMaxWidth())
         }
     }
 }
