@@ -2,6 +2,7 @@ package com.me.gpscam.data
 
 import android.content.Context
 import com.me.gpscam.BuildConfig
+import com.me.gpscam.audio.ShutterSound
 import com.me.gpscam.model.AltitudeUnit
 import com.me.gpscam.model.CoordFormat
 import com.me.gpscam.model.OverlayConfig
@@ -24,6 +25,8 @@ class OverlayPrefs(context: Context) {
             borderOpacity = prefs.getFloat("borderOpacity", def.borderOpacity),
             borderWidthDp = prefs.getFloat("borderWidthDp", def.borderWidthDp),
             sheenOpacity = prefs.getFloat("sheenOpacity", def.sheenOpacity),
+            blurEnabled = prefs.getBoolean("blurEnabled", def.blurEnabled),
+            blurRadiusDp = prefs.getFloat("blurRadiusDp", def.blurRadiusDp),
             cornerRadiusDp = prefs.getFloat("cornerRadiusDp", def.cornerRadiusDp),
             boxWidthFraction = prefs.getFloat("boxWidthFraction", def.boxWidthFraction),
             paddingDp = prefs.getFloat("paddingDp", def.paddingDp),
@@ -75,6 +78,8 @@ class OverlayPrefs(context: Context) {
             .putFloat("borderOpacity", c.borderOpacity)
             .putFloat("borderWidthDp", c.borderWidthDp)
             .putFloat("sheenOpacity", c.sheenOpacity)
+            .putBoolean("blurEnabled", c.blurEnabled)
+            .putFloat("blurRadiusDp", c.blurRadiusDp)
             .putFloat("cornerRadiusDp", c.cornerRadiusDp)
             .putFloat("boxWidthFraction", c.boxWidthFraction)
             .putFloat("paddingDp", c.paddingDp)
@@ -112,5 +117,14 @@ class OverlayPrefs(context: Context) {
 
     fun setMapsApiKey(key: String) {
         prefs.edit().putString("maps_api_key", key.trim()).apply()
+    }
+
+    fun getShutterSound(): ShutterSound {
+        val idx = prefs.getInt("shutter_sound", ShutterSound.CLASSIC_DSLR.ordinal)
+        return ShutterSound.entries.getOrElse(idx) { ShutterSound.CLASSIC_DSLR }
+    }
+
+    fun setShutterSound(sound: ShutterSound) {
+        prefs.edit().putInt("shutter_sound", sound.ordinal).apply()
     }
 }
