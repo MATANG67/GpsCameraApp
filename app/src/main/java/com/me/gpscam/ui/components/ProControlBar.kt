@@ -55,6 +55,7 @@ private val ShutterPresetsNs = listOf(
 fun ProControlBar(
     pro: ProSettings,
     capabilities: CameraCapabilities,
+    histogramData: com.me.gpscam.model.HistogramData,
     onChange: (ProSettings) -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -69,12 +70,17 @@ fun ProControlBar(
                 shape = shape,
                 tintColor = Color(0xFF10141E),
                 tintAlpha = 0.44f,
-                sheenAlpha = 0.18f,
-                borderAlpha = 0.44f,
+                sheenAlpha = 0.22f,
+                borderAlpha = 0.48f,
                 borderWidth = 1.1.dp
             )
             .padding(horizontal = 12.dp, vertical = 10.dp)
     ) {
+        if (pro.showHistogram) {
+            HistogramView(data = histogramData)
+            Spacer(Modifier.height(6.dp))
+        }
+
         // Active parameter slider
         Row(
             modifier = Modifier.fillMaxWidth(),
