@@ -29,6 +29,17 @@ enum class OverlayTextAlign(val label: String) {
     RIGHT("Right")
 }
 
+enum class TextEffect(val label: String) {
+    NONE("Normal"),
+    GLOW("Glow"),
+    NEON("Neon"),
+    OUTLINE("Outline"),
+    SHADOW_3D("3D"),
+    GRADIENT("Gradient"),
+    CHROME("Chrome"),
+    ECHO("Echo")
+}
+
 enum class OverlayPosition(val label: String) {
     BOTTOM_CENTER("Bottom Center"),
     BOTTOM_LEFT("Bottom Left"),
@@ -40,7 +51,6 @@ enum class OverlayPosition(val label: String) {
 
 /**
  * Fully editable Apple-style Liquid Glass GPS overlay block configuration.
- * Renders strictly with NO BLUR: crisp translucent tint + hairline specular border + subtle sheen.
  */
 data class OverlayConfig(
     val visible: Boolean = true,
@@ -65,13 +75,15 @@ data class OverlayConfig(
     val offsetXFraction: Float = 0f,
     val offsetYFraction: Float = 0f,
 
-    // Typography
+    // Typography & Text Effects
     val fontSizeSp: Float = 11.5f,
     val headlineScale: Float = 1.32f,
     val fontWeight: OverlayFontWeight = OverlayFontWeight.MEDIUM,
     val textAlign: OverlayTextAlign = OverlayTextAlign.LEFT,
     val lineSpacingMultiplier: Float = 1.28f,
     val textShadowEnabled: Boolean = true,
+    val textEffect: TextEffect = TextEffect.NONE,
+    val textEffectColorArgb: Int = Color.rgb(100, 210, 255),
 
     // Field Content & Toggles
     val showHeadline: Boolean = true,
