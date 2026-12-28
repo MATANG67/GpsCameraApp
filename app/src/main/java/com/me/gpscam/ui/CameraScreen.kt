@@ -21,7 +21,6 @@ import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -33,6 +32,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
@@ -43,6 +43,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Cameraswitch
+import androidx.compose.material.icons.filled.FilterVintage
 import androidx.compose.material.icons.filled.FlashAuto
 import androidx.compose.material.icons.filled.FlashOff
 import androidx.compose.material.icons.filled.FlashOn
@@ -69,6 +70,7 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
@@ -84,6 +86,7 @@ import com.me.gpscam.audio.ShutterSoundPlayer
 import com.me.gpscam.camera.GpsCameraController
 import com.me.gpscam.data.OverlayPrefs
 import com.me.gpscam.location.GpsLocationRepository
+import com.me.gpscam.model.CameraFilter
 import com.me.gpscam.model.CameraLens
 import com.me.gpscam.model.CaptureMode
 import com.me.gpscam.model.FlashOption
@@ -121,9 +124,17 @@ fun CameraScreen(
     val statusMessage by cameraController.statusMessage.collectAsState()
     val zoomRatio by cameraController.zoomRatio.collectAsState()
     val selectedBackLens by cameraController.selectedBackLens.collectAsState()
+    val histogramData by cameraController.histogram.collectAsState()
+    val selfieScaleRaw by cameraController.selfieScale.collectAsState()
+    val selfieHint by cameraController.selfieHint.collectAsState()
 
     val shutterSoundPlayer = remember { ShutterSoundPlayer() }
     var selectedShutterSound by remember { mutableStateOf(prefs.getShutterSound()) }
+    var selectedAspectRatio by remember { mutableStateOf(prefs.getAspectRatio()) }
+    var autoTrackingEnabled by remember { mutableStateOf(prefs.getAutoTracking()) }
+    var selfieHelperEnabled by remember { mutableStateOf(prefs.getSelfieHelper()) }
+    var selectedFilter by remember { mutableStateOf(CameraFilter.NONE) }
+    var showFilterStrip by remember { mutableStateOf(false) }
 
     var overlayConfig by remember { mutableStateOf(prefs.loadOverlayConfig()) }
     var captureMode by remember { mutableStateOf(CaptureMode.PHOTO) }
@@ -134,7 +145,7 @@ fun CameraScreen(
     var oisEnabled by remember { mutableStateOf(true) }
     var eisEnabled by remember { mutableStateOf(true) }
     var flashOption by remember { mutableStateOf(FlashOption.OFF) }
-    var proSettings by remember { mutableStateOf(ProSettings()) }
+    var proSettings by remember { mutableStateOf(ProSettings(showHistogram = prefs.getShowHistogram())) }
     var recordAudio by remember { mutableStateOf(true) }
     var showGrid by remember { mutableStateOf(false) }
 
@@ -153,7 +164,6 @@ fun CameraScreen(
         }
     }
 
-    // Lifecycle cleanup
     DisposableEffect(Unit) {
         locationRepository.start()
         onDispose {
@@ -162,7 +172,6 @@ fun CameraScreen(
         }
     }
 
-    // Keep live timestamp ticking every second
     LaunchedEffect(Unit) {
         while (true) {
             nowMillis = System.currentTimeMillis()
@@ -174,6 +183,13 @@ fun CameraScreen(
         cameraController.updateLiveOverlay(overlayConfig, location)
     }
 
+    LaunchedEffect(proSettings.enabled, proSettings.showHistogram, selfieHelperEnabled) {
+        cameraController.updateAnalysisFlags(
+            needHistogram = proSettings.enabled && proSettings.showHistogram,
+            needSelfieHelper = selfieHelperEnabled
+        )
+    }
+
     LaunchedEffect(statusMessage) {
         if (statusMessage != null) {
             delay(1600L)
@@ -181,9 +197,9 @@ fun CameraScreen(
         }
     }
 
-    LaunchedEffect(focusIndicator) {
-        if (focusIndicator != null) {
-            delay(900L)
+    LaunchedEffect(focusIndicator, autoTrackingEnabled, captureMode) {
+        if (focusIndicator != null && !(autoTrackingEnabled && captureMode == CaptureMode.VIDEO)) {
+            delay(1000L)
             focusIndicator = null
         }
     }
@@ -203,28 +219,41 @@ fun CameraScreen(
     }
 
     val physicalLensKey = requestedBackLens?.takeIf { !it.isLogicalZoom }?.cameraId
-    LaunchedEffect(lensFacing, physicalLensKey, captureMode, selectedResolution, selectedFps, oisEnabled, eisEnabled) {
+    LaunchedEffect(
+        lensFacing,
+        physicalLensKey,
+        captureMode,
+        selectedAspectRatio,
+        selectedResolution,
+        selectedFps,
+        oisEnabled,
+        eisEnabled,
+        autoTrackingEnabled
+    ) {
         cameraController.bind(
             lifecycleOwner = lifecycleOwner,
             previewView = previewView,
             lensFacing = lensFacing,
             selectedLens = requestedBackLens,
             mode = captureMode,
+            aspectRatio = selectedAspectRatio,
             resolution = selectedResolution,
             targetFps = selectedFps,
             oisEnabled = oisEnabled,
             eisEnabled = eisEnabled,
+            autoTrackingEnabled = autoTrackingEnabled,
             flashOption = flashOption,
             proSettings = proSettings
         )
     }
 
-    LaunchedEffect(proSettings) {
+    LaunchedEffect(proSettings, captureMode) {
         cameraController.applyProSettings(
             pro = proSettings,
             ois = oisEnabled,
             eis = eisEnabled,
-            fps = selectedFps
+            fps = selectedFps,
+            mode = captureMode
         )
     }
 
@@ -240,6 +269,22 @@ fun CameraScreen(
     fun updateOverlay(newCfg: OverlayConfig) {
         overlayConfig = newCfg
         prefs.saveOverlayConfig(newCfg)
+    }
+
+    // Smooth animated Selfie Helper scale on GPS box & text!
+    val targetCardScale = if (selfieHelperEnabled && lensFacing == CameraSelector.LENS_FACING_FRONT) selfieScaleRaw else 1f
+    val animatedCardScale by animateFloatAsState(
+        targetValue = targetCardScale,
+        animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessLow),
+        label = "selfieBoxScale"
+    )
+    val effectiveOverlayConfig = remember(overlayConfig, animatedCardScale) {
+        if (abs(animatedCardScale - 1f) < 0.01f) overlayConfig
+        else overlayConfig.copy(
+            boxWidthFraction = (overlayConfig.boxWidthFraction * animatedCardScale).coerceIn(0.52f, 0.96f),
+            fontSizeSp = (overlayConfig.fontSizeSp * animatedCardScale).coerceIn(8.5f, 16f),
+            paddingDp = (overlayConfig.paddingDp * animatedCardScale).coerceIn(8f, 20f)
+        )
     }
 
     val shutterScale by animateFloatAsState(
@@ -265,10 +310,14 @@ fun CameraScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .onSizeChanged { previewSize = it }
-                .pointerInput(Unit) {
+                .pointerInput(autoTrackingEnabled, captureMode) {
                     detectTapGestures { offset ->
                         focusIndicator = offset
-                        cameraController.focusAt(offset.x, offset.y)
+                        cameraController.focusAt(
+                            offset.x,
+                            offset.y,
+                            lockTracking = autoTrackingEnabled && captureMode == CaptureMode.VIDEO
+                        )
                     }
                 }
                 .pointerInput(capabilities) {
@@ -280,17 +329,59 @@ fun CameraScreen(
                 }
         )
 
-        // Instant tactile shutter flash
-        AnimatedVisibility(
-            visible = shutterFlash,
-            enter = fadeIn(tween(40)),
-            exit = fadeOut(tween(110))
-        ) {
+        // Subtle live filter preview tint overlay (exact matrix is burned into captured photo!)
+        val filterTint = when (selectedFilter) {
+            CameraFilter.NONE -> Color.Transparent
+            CameraFilter.VIVID -> Color(0x14FFFFFF)
+            CameraFilter.WARM -> Color(0x1EFF9F0A)
+            CameraFilter.COOL -> Color(0x1E0A84FF)
+            CameraFilter.BW -> Color(0x28808080)
+            CameraFilter.NOIR -> Color(0x38000000)
+            CameraFilter.CINEMA -> Color(0x1E008080)
+            CameraFilter.VINTAGE -> Color(0x22D2A679)
+            CameraFilter.GOLDEN -> Color(0x24FFD60A)
+            CameraFilter.CYBER -> Color(0x24BF5AF2)
+        }
+        if (filterTint != Color.Transparent) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .background(Color.White.copy(alpha = 0.52f))
+                    .background(filterTint)
             )
+        }
+
+        // Portrait subtle depth edge preview vignette
+        if (captureMode == CaptureMode.PORTRAIT) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(
+                        Brush.radialGradient(
+                            colorStops = arrayOf(
+                                0.0f to Color.Transparent,
+                                0.58f to Color.Transparent,
+                                1.0f to Color.Black.copy(alpha = 0.42f)
+                            )
+                        )
+                    )
+            )
+        }
+
+        // Group Mode (Panorama) horizontal level guide line
+        if (captureMode == CaptureMode.GROUP) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(1.5.dp)
+                    .align(Alignment.Center)
+                    .padding(horizontal = 24.dp)
+                    .background(Color(0xFFFFD60A).copy(alpha = 0.58f))
+            )
+        }
+
+        // Instant shutter flash
+        AnimatedVisibility(visible = shutterFlash, enter = fadeIn(tween(40)), exit = fadeOut(tween(110))) {
+            Box(modifier = Modifier.fillMaxSize().background(Color.White.copy(alpha = 0.52f)))
         }
 
         // Optional 3x3 grid
@@ -306,13 +397,10 @@ fun CameraScreen(
             }
         }
 
-        // Animated liquid glass tap-to-focus ring
-        AnimatedVisibility(
-            visible = focusIndicator != null,
-            enter = fadeIn(tween(120)),
-            exit = fadeOut(tween(240))
-        ) {
+        // Animated liquid glass AF / Tracking ring
+        AnimatedVisibility(visible = focusIndicator != null, enter = fadeIn(tween(120)), exit = fadeOut(tween(240))) {
             focusIndicator?.let { pos ->
+                val isTracking = autoTrackingEnabled && captureMode == CaptureMode.VIDEO
                 Box(
                     modifier = Modifier
                         .offset { IntOffset((pos.x - 36).roundToInt(), (pos.y - 36).roundToInt()) }
@@ -322,15 +410,15 @@ fun CameraScreen(
                             tintColor = Color.Transparent,
                             tintAlpha = 0f,
                             sheenAlpha = 0.08f,
-                            borderAlpha = 0.85f,
+                            borderAlpha = 0.90f,
                             borderWidth = 1.8.dp,
-                            accentGlow = Color(0xFFFFD60A)
+                            accentGlow = if (isTracking) Color(0xFF64D2FF) else Color(0xFFFFD60A)
                         )
                 )
             }
         }
 
-        // 2. Floating Liquid Glass Top Control Bar
+        // 2. Floating Realistic Liquid Glass Top Bar
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -346,8 +434,8 @@ fun CameraScreen(
                         shape = RoundedCornerShape(24.dp),
                         tintColor = Color(0xFF10141E),
                         tintAlpha = 0.36f,
-                        sheenAlpha = 0.20f,
-                        borderAlpha = 0.42f,
+                        sheenAlpha = 0.24f,
+                        borderAlpha = 0.48f,
                         borderWidth = 1.dp
                     )
                     .horizontalScroll(rememberScrollState())
@@ -357,8 +445,9 @@ fun CameraScreen(
             ) {
                 val resList = capabilities.supportedResolutions
                 TopGlassChip(
-                    label = selectedResolution.shortLabel,
-                    highlighted = selectedResolution == VideoResolution.UHD_8K ||
+                    label = if (captureMode == CaptureMode.HI_RES) "MAX" else selectedResolution.shortLabel,
+                    highlighted = captureMode == CaptureMode.HI_RES ||
+                        selectedResolution == VideoResolution.UHD_8K ||
                         selectedResolution == VideoResolution.UHD_4K
                 ) {
                     val idx = resList.indexOf(selectedResolution)
@@ -368,16 +457,25 @@ fun CameraScreen(
                 val fpsList = capabilities.supportedFps
                 TopGlassChip(
                     label = "${selectedFps.label} FPS",
-                    highlighted = selectedFps == TargetFps.FPS_60 ||
-                        selectedFps == TargetFps.FPS_120
+                    highlighted = selectedFps == TargetFps.FPS_60 || selectedFps == TargetFps.FPS_120
                 ) {
                     val idx = fpsList.indexOf(selectedFps)
                     selectedFps = fpsList[(idx + 1) % fpsList.size]
                 }
 
                 TopGlassChip(
+                    label = selectedAspectRatio.label,
+                    highlighted = selectedAspectRatio == com.me.gpscam.model.AspectRatioOption.OPEN_GATE
+                ) {
+                    val all = com.me.gpscam.model.AspectRatioOption.entries
+                    val next = all[(all.indexOf(selectedAspectRatio) + 1) % all.size]
+                    selectedAspectRatio = next
+                    prefs.setAspectRatio(next)
+                }
+
+                TopGlassChip(
                     label = if (capabilities.supportsOis) {
-                        if (oisEnabled) "OIS ON" else "OIS OFF"
+                        if (oisEnabled) "OIS" else "OIS OFF"
                     } else "OIS N/A",
                     highlighted = oisEnabled && capabilities.supportsOis
                 ) {
@@ -385,17 +483,39 @@ fun CameraScreen(
                 }
 
                 TopGlassChip(
-                    label = if (eisEnabled) "STAB ON" else "STAB OFF",
+                    label = if (eisEnabled) "STAB" else "STAB OFF",
                     highlighted = eisEnabled
-                ) {
-                    eisEnabled = !eisEnabled
-                }
+                ) { eisEnabled = !eisEnabled }
 
                 TopGlassChip(
-                    label = "PRO",
-                    highlighted = proSettings.enabled
+                    label = if (autoTrackingEnabled) "AF TRACK" else "AF",
+                    highlighted = autoTrackingEnabled
                 ) {
+                    autoTrackingEnabled = !autoTrackingEnabled
+                    prefs.setAutoTracking(autoTrackingEnabled)
+                }
+
+                TopGlassChip(label = "PRO", highlighted = proSettings.enabled) {
                     proSettings = proSettings.copy(enabled = !proSettings.enabled)
+                }
+
+                IconButton(
+                    onClick = { showFilterStrip = !showFilterStrip },
+                    modifier = Modifier
+                        .size(34.dp)
+                        .liquidGlassCircle(
+                            tintAlpha = 0.30f,
+                            sheenAlpha = 0.24f,
+                            borderAlpha = if (selectedFilter == CameraFilter.NONE && !showFilterStrip) 0.36f else 0.78f,
+                            accentGlow = if (selectedFilter == CameraFilter.NONE && !showFilterStrip) null else Color(0xFFBF5AF2)
+                        )
+                ) {
+                    Icon(
+                        Icons.Default.FilterVintage,
+                        contentDescription = "Filters",
+                        tint = if (selectedFilter == CameraFilter.NONE && !showFilterStrip) Color.White else Color(0xFFFFD60A),
+                        modifier = Modifier.size(18.dp)
+                    )
                 }
 
                 IconButton(
@@ -408,7 +528,7 @@ fun CameraScreen(
                         .size(34.dp)
                         .liquidGlassCircle(
                             tintAlpha = 0.30f,
-                            sheenAlpha = 0.22f,
+                            sheenAlpha = 0.24f,
                             borderAlpha = if (flashOption == FlashOption.OFF) 0.34f else 0.72f,
                             accentGlow = if (flashOption == FlashOption.OFF) null else Color(0xFFFFD60A)
                         )
@@ -431,18 +551,19 @@ fun CameraScreen(
                     onClick = { showSettingsDialog = true },
                     modifier = Modifier
                         .size(34.dp)
-                        .liquidGlassCircle(tintAlpha = 0.30f, sheenAlpha = 0.22f, borderAlpha = 0.36f)
+                        .liquidGlassCircle(tintAlpha = 0.30f, sheenAlpha = 0.24f, borderAlpha = 0.38f)
                 ) {
-                    Icon(
-                        Icons.Default.Settings,
-                        contentDescription = "Settings",
-                        tint = Color.White,
-                        modifier = Modifier.size(18.dp)
-                    )
+                    Icon(Icons.Default.Settings, contentDescription = "Settings", tint = Color.White, modifier = Modifier.size(18.dp))
                 }
             }
 
-            // Pulsing Liquid Glass recording pill
+            // Live Selfie Helper / HI-RES / Recording / Status pills
+            AnimatedVisibility(visible = captureMode == CaptureMode.HI_RES && capabilities.maxPhotoSizeLabel.isNotBlank()) {
+                InfoGlassPill("HI-RES • ${capabilities.maxPhotoSizeLabel}", Color(0xFFFFD60A))
+            }
+            AnimatedVisibility(visible = selfieHelperEnabled && lensFacing == CameraSelector.LENS_FACING_FRONT && selfieHint != null) {
+                InfoGlassPill(selfieHint ?: "", Color(0xFF64D2FF))
+            }
             AnimatedVisibility(
                 visible = isRecording,
                 enter = fadeIn() + slideInVertically { -it / 2 },
@@ -453,24 +574,12 @@ fun CameraScreen(
                 Row(
                     modifier = Modifier
                         .padding(top = 8.dp)
-                        .liquidGlass(
-                            shape = RoundedCornerShape(18.dp),
-                            tintColor = Color(0xFFE53935),
-                            tintAlpha = 0.72f,
-                            sheenAlpha = 0.22f,
-                            borderAlpha = 0.55f
-                        )
+                        .liquidGlass(shape = RoundedCornerShape(18.dp), tintColor = Color(0xFFE53935), tintAlpha = 0.72f, sheenAlpha = 0.24f, borderAlpha = 0.58f)
                         .padding(horizontal = 14.dp, vertical = 5.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(7.dp)
                 ) {
-                    Box(
-                        modifier = Modifier
-                            .size(9.dp)
-                            .alpha(recordPulse.value)
-                            .clip(CircleShape)
-                            .background(Color.White)
-                    )
+                    Box(modifier = Modifier.size(9.dp).alpha(recordPulse.value).clip(CircleShape).background(Color.White))
                     Text(
                         text = String.format("%02d:%02d  •  %s %s", mm, ss, selectedResolution.shortLabel, selectedFps.label),
                         color = Color.White,
@@ -479,31 +588,12 @@ fun CameraScreen(
                     )
                 }
             }
-
-            // Floating status toast pill
-            AnimatedVisibility(
-                visible = statusMessage != null,
-                enter = fadeIn() + slideInVertically { -it / 2 },
-                exit = fadeOut()
-            ) {
-                Box(
-                    modifier = Modifier
-                        .padding(top = 8.dp)
-                        .liquidGlass(
-                            shape = RoundedCornerShape(18.dp),
-                            tintColor = Color(0xFF10141E),
-                            tintAlpha = 0.52f,
-                            sheenAlpha = 0.20f,
-                            borderAlpha = 0.42f
-                        )
-                        .padding(horizontal = 14.dp, vertical = 6.dp)
-                ) {
-                    Text(statusMessage ?: "", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Medium)
-                }
+            AnimatedVisibility(visible = statusMessage != null, enter = fadeIn() + slideInVertically { -it / 2 }, exit = fadeOut()) {
+                InfoGlassPill(statusMessage ?: "", Color.White)
             }
         }
 
-        // 3. Draggable Liquid Glass GPS Card (Blur ON/OFF supported!)
+        // 3. Draggable Liquid Glass GPS Card (with smooth Selfie Helper auto-scaling!)
         val cardAlignment = when (overlayConfig.position) {
             OverlayPosition.TOP_LEFT -> Alignment.TopStart
             OverlayPosition.TOP_CENTER -> Alignment.TopCenter
@@ -513,9 +603,14 @@ fun CameraScreen(
             OverlayPosition.BOTTOM_RIGHT -> Alignment.BottomEnd
         }
 
-        val topCardPad = if (overlayConfig.position.name.startsWith("TOP")) 108.dp else 0.dp
+        val topCardPad = if (overlayConfig.position.name.startsWith("TOP")) 112.dp else 0.dp
         val bottomCardPad = if (overlayConfig.position.name.startsWith("BOTTOM")) {
-            if (proSettings.enabled) 295.dp else 212.dp
+            when {
+                proSettings.enabled && proSettings.showHistogram -> 352.dp
+                proSettings.enabled -> 300.dp
+                showFilterStrip -> 262.dp
+                else -> 216.dp
+            }
         } else 0.dp
 
         if (overlayConfig.visible) {
@@ -546,24 +641,63 @@ fun CameraScreen(
                     .clickable { showEditorSheet = true }
             ) {
                 LiquidGlassCard(
-                    config = overlayConfig,
+                    config = effectiveOverlayConfig,
                     location = location,
                     timestampMillis = nowMillis
                 )
             }
         }
 
-        // 4. Floating Liquid Glass Bottom Controls
+        // 4. Floating Realistic Liquid Glass Bottom Controls
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .align(Alignment.BottomCenter)
                 .navigationBarsPadding()
-                .padding(bottom = 14.dp),
+                .padding(bottom = 12.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(10.dp)
+            verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            // Smooth Pro Mode bar reveal
+            // Smooth Filter Strip
+            AnimatedVisibility(
+                visible = showFilterStrip,
+                enter = fadeIn(tween(180)) + expandVertically(spring(stiffness = Spring.StiffnessMediumLow)),
+                exit = fadeOut(tween(140)) + shrinkVertically()
+            ) {
+                Row(
+                    modifier = Modifier
+                        .padding(horizontal = 12.dp)
+                        .liquidGlass(shape = RoundedCornerShape(20.dp), tintColor = Color(0xFF10141E), tintAlpha = 0.44f, sheenAlpha = 0.22f, borderAlpha = 0.42f)
+                        .horizontalScroll(rememberScrollState())
+                        .padding(horizontal = 8.dp, vertical = 6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    CameraFilter.entries.forEach { f ->
+                        val active = f == selectedFilter
+                        Box(
+                            modifier = Modifier
+                                .liquidGlass(
+                                    shape = RoundedCornerShape(12.dp),
+                                    tintColor = if (active) Color(0xFFFFD60A) else Color.White,
+                                    tintAlpha = if (active) 0.88f else 0.12f,
+                                    sheenAlpha = 0.20f,
+                                    borderAlpha = if (active) 0.72f else 0.28f
+                                )
+                                .clickable { selectedFilter = f }
+                                .padding(horizontal = 11.dp, vertical = 5.dp)
+                        ) {
+                            Text(
+                                text = f.label,
+                                color = if (active) Color.Black else Color.White,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Smooth Pro Mode bar with live Histogram
             AnimatedVisibility(
                 visible = proSettings.enabled,
                 enter = fadeIn(tween(180)) + expandVertically(spring(stiffness = Spring.StiffnessMediumLow)),
@@ -572,21 +706,16 @@ fun CameraScreen(
                 ProControlBar(
                     pro = proSettings,
                     capabilities = capabilities,
+                    histogramData = histogramData,
                     onChange = { proSettings = it }
                 )
             }
 
-            // Floating Liquid Glass lens switcher (UW / 1× / TELE)
+            // Floating Liquid Glass Lens Switcher (UW / 1× / TELE)
             if (lensFacing == CameraSelector.LENS_FACING_BACK && capabilities.backLenses.isNotEmpty()) {
                 Row(
                     modifier = Modifier
-                        .liquidGlass(
-                            shape = RoundedCornerShape(22.dp),
-                            tintColor = Color(0xFF10141E),
-                            tintAlpha = 0.40f,
-                            sheenAlpha = 0.22f,
-                            borderAlpha = 0.40f
-                        )
+                        .liquidGlass(shape = RoundedCornerShape(22.dp), tintColor = Color(0xFF10141E), tintAlpha = 0.40f, sheenAlpha = 0.24f, borderAlpha = 0.44f)
                         .padding(horizontal = 6.dp, vertical = 4.dp),
                     horizontalArrangement = Arrangement.spacedBy(4.dp),
                     verticalAlignment = Alignment.CenterVertically
@@ -598,7 +727,7 @@ fun CameraScreen(
                             abs(zoomRatio - lens.targetZoomRatio) < 0.25f
                         }
                         val pillScale by animateFloatAsState(
-                            targetValue = if (isActive) 1.06f else 1f,
+                            targetValue = if (isActive) 1.07f else 1f,
                             animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy),
                             label = "lensPillScale"
                         )
@@ -614,8 +743,8 @@ fun CameraScreen(
                                     shape = CircleShape,
                                     tintColor = if (isActive) Color.White else Color.Transparent,
                                     tintAlpha = if (isActive) 0.24f else 0f,
-                                    sheenAlpha = if (isActive) 0.24f else 0f,
-                                    borderAlpha = if (isActive) 0.65f else 0f,
+                                    sheenAlpha = if (isActive) 0.26f else 0f,
+                                    borderAlpha = if (isActive) 0.68f else 0f,
                                     accentGlow = if (isActive) Color(0xFFFFD60A) else null
                                 )
                                 .clickable(enabled = !isRecording) {
@@ -635,31 +764,35 @@ fun CameraScreen(
                 }
             }
 
-            // Floating Liquid Glass mode capsule + main dock
+            // Floating Liquid Glass Mode Capsule + Main Dock
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 16.dp)
+                    .padding(horizontal = 14.dp)
                     .liquidGlass(
                         shape = RoundedCornerShape(30.dp),
                         tintColor = Color(0xFF10141E),
                         tintAlpha = 0.36f,
-                        sheenAlpha = 0.18f,
-                        borderAlpha = 0.42f,
+                        sheenAlpha = 0.24f,
+                        borderAlpha = 0.48f,
                         borderWidth = 1.1.dp
                     )
-                    .padding(horizontal = 18.dp, vertical = 12.dp),
+                    .padding(horizontal = 14.dp, vertical = 11.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
+                // Scrollable mode strip: PHOTO | VIDEO | PORTRAIT | GROUP | NIGHT | HI-RES
                 Row(
-                    horizontalArrangement = Arrangement.spacedBy(14.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     CaptureMode.entries.forEach { mode ->
                         val selected = captureMode == mode
                         val textColor by animateColorAsState(
-                            targetValue = if (selected) Color(0xFFFFD60A) else Color.White.copy(alpha = 0.68f),
+                            targetValue = if (selected) Color(0xFFFFD60A) else Color.White.copy(alpha = 0.70f),
                             label = "modeColor"
                         )
                         Box(
@@ -668,16 +801,16 @@ fun CameraScreen(
                                     shape = RoundedCornerShape(14.dp),
                                     tintColor = if (selected) Color(0xFFFFD60A) else Color.Transparent,
                                     tintAlpha = if (selected) 0.18f else 0f,
-                                    sheenAlpha = if (selected) 0.18f else 0f,
-                                    borderAlpha = if (selected) 0.55f else 0f
+                                    sheenAlpha = if (selected) 0.22f else 0f,
+                                    borderAlpha = if (selected) 0.58f else 0f
                                 )
                                 .clickable(enabled = !isRecording) { captureMode = mode }
-                                .padding(horizontal = 14.dp, vertical = 4.dp)
+                                .padding(horizontal = 12.dp, vertical = 4.dp)
                         ) {
                             Text(
-                                text = mode.name,
+                                text = mode.label,
                                 color = textColor,
-                                fontSize = 12.5.sp,
+                                fontSize = 11.5.sp,
                                 fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
                             )
                         }
@@ -689,7 +822,6 @@ fun CameraScreen(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    // Gallery
                     IconButton(
                         onClick = {
                             val intent = if (lastCapturedUri != null) {
@@ -707,70 +839,64 @@ fun CameraScreen(
                         },
                         modifier = Modifier
                             .size(48.dp)
-                            .liquidGlassCircle(tintAlpha = 0.28f, sheenAlpha = 0.22f, borderAlpha = 0.42f)
+                            .liquidGlassCircle(tintAlpha = 0.28f, sheenAlpha = 0.24f, borderAlpha = 0.45f)
                     ) {
                         Icon(Icons.Default.PhotoLibrary, contentDescription = "Gallery", tint = Color.White)
                     }
 
-                    // Edit GPS Card
                     IconButton(
                         onClick = { showEditorSheet = true },
                         modifier = Modifier
                             .size(46.dp)
-                            .liquidGlassCircle(
-                                tintAlpha = 0.28f,
-                                sheenAlpha = 0.24f,
-                                borderAlpha = 0.55f,
-                                accentGlow = Color(0xFFFFD60A)
-                            )
+                            .liquidGlassCircle(tintAlpha = 0.28f, sheenAlpha = 0.26f, borderAlpha = 0.58f, accentGlow = Color(0xFFFFD60A))
                     ) {
                         Icon(Icons.Default.Tune, contentDescription = "Edit GPS Card", tint = Color(0xFFFFD60A))
                     }
 
-                    // Spring-animated Liquid Glass Shutter / Record button
                     Box(
                         modifier = Modifier
                             .size(76.dp)
                             .scale(shutterScale)
                             .liquidGlassCircle(
                                 tintAlpha = 0.14f,
-                                sheenAlpha = 0.28f,
-                                borderAlpha = 0.85f,
+                                sheenAlpha = 0.30f,
+                                borderAlpha = 0.88f,
                                 accentGlow = if (captureMode == CaptureMode.VIDEO) Color(0xFFFF453A) else Color.White
                             )
                             .clickable {
                                 shutterBounce = true
                                 shutterSoundPlayer.play(selectedShutterSound)
-                                if (captureMode == CaptureMode.PHOTO) {
-                                    cameraController.capturePhoto(
-                                        config = overlayConfig,
-                                        location = location,
-                                        onShutterTriggered = { shutterFlash = true }
-                                    )
-                                } else {
+                                if (captureMode == CaptureMode.VIDEO) {
                                     cameraController.toggleVideoRecording(
                                         location = location,
                                         recordAudio = recordAudio && hasAudioPermission
+                                    )
+                                } else {
+                                    cameraController.capturePhoto(
+                                        config = effectiveOverlayConfig,
+                                        location = location,
+                                        mode = captureMode,
+                                        filter = selectedFilter,
+                                        onShutterTriggered = { shutterFlash = true }
                                     )
                                 }
                             },
                         contentAlignment = Alignment.Center
                     ) {
                         val innerColor by animateColorAsState(
-                            targetValue = if (captureMode == CaptureMode.VIDEO) Color(0xFFFF3B30) else Color.White,
+                            targetValue = when (captureMode) {
+                                CaptureMode.VIDEO -> Color(0xFFFF3B30)
+                                CaptureMode.NIGHT -> Color(0xFF64D2FF)
+                                CaptureMode.HI_RES -> Color(0xFFFFD60A)
+                                else -> Color.White
+                            },
                             label = "shutterInnerColor"
                         )
                         val innerShape = if (isRecording) RoundedCornerShape(9.dp) else CircleShape
                         val innerSize = if (isRecording) 28.dp else 58.dp
-                        Box(
-                            modifier = Modifier
-                                .size(innerSize)
-                                .clip(innerShape)
-                                .background(innerColor)
-                        )
+                        Box(modifier = Modifier.size(innerSize).clip(innerShape).background(innerColor))
                     }
 
-                    // Quick Blur ON/OFF toggle right in the dock!
                     Box(
                         modifier = Modifier
                             .size(46.dp)
@@ -792,19 +918,16 @@ fun CameraScreen(
                         )
                     }
 
-                    // Switch Camera
                     IconButton(
                         enabled = !isRecording,
                         onClick = {
                             lensFacing = if (lensFacing == CameraSelector.LENS_FACING_BACK) {
                                 CameraSelector.LENS_FACING_FRONT
-                            } else {
-                                CameraSelector.LENS_FACING_BACK
-                            }
+                            } else CameraSelector.LENS_FACING_BACK
                         },
                         modifier = Modifier
                             .size(48.dp)
-                            .liquidGlassCircle(tintAlpha = 0.28f, sheenAlpha = 0.22f, borderAlpha = 0.42f)
+                            .liquidGlassCircle(tintAlpha = 0.28f, sheenAlpha = 0.24f, borderAlpha = 0.45f)
                     ) {
                         Icon(Icons.Default.Cameraswitch, contentDescription = "Switch camera", tint = Color.White)
                     }
@@ -828,6 +951,10 @@ fun CameraScreen(
             initialMapsApiKey = prefs.getMapsApiKey(),
             recordAudio = recordAudio,
             showGrid = showGrid,
+            selectedAspectRatio = selectedAspectRatio,
+            autoTrackingEnabled = autoTrackingEnabled,
+            selfieHelperEnabled = selfieHelperEnabled,
+            showHistogram = proSettings.showHistogram,
             selectedShutterSound = selectedShutterSound,
             location = location,
             hardwareSummary = capabilities.hardwareSummary,
@@ -837,6 +964,22 @@ fun CameraScreen(
             },
             onToggleAudio = { recordAudio = it },
             onToggleGrid = { showGrid = it },
+            onSelectAspectRatio = {
+                selectedAspectRatio = it
+                prefs.setAspectRatio(it)
+            },
+            onToggleAutoTracking = {
+                autoTrackingEnabled = it
+                prefs.setAutoTracking(it)
+            },
+            onToggleSelfieHelper = {
+                selfieHelperEnabled = it
+                prefs.setSelfieHelper(it)
+            },
+            onToggleHistogram = {
+                proSettings = proSettings.copy(showHistogram = it)
+                prefs.setShowHistogram(it)
+            },
             onSelectShutterSound = {
                 selectedShutterSound = it
                 prefs.setShutterSound(it)
@@ -845,6 +988,18 @@ fun CameraScreen(
             onRefreshGps = { locationRepository.forceRefreshAddress() },
             onDismiss = { showSettingsDialog = false }
         )
+    }
+}
+
+@Composable
+private fun InfoGlassPill(text: String, tint: Color) {
+    Box(
+        modifier = Modifier
+            .padding(top = 6.dp)
+            .liquidGlass(shape = RoundedCornerShape(16.dp), tintColor = Color(0xFF10141E), tintAlpha = 0.50f, sheenAlpha = 0.22f, borderAlpha = 0.44f)
+            .padding(horizontal = 12.dp, vertical = 4.dp)
+    ) {
+        Text(text, color = tint, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
     }
 }
 
@@ -868,17 +1023,12 @@ private fun TopGlassChip(
                 shape = RoundedCornerShape(15.dp),
                 tintColor = bgColor,
                 tintAlpha = if (highlighted) 0.88f else 0.12f,
-                sheenAlpha = 0.20f,
-                borderAlpha = if (highlighted) 0.72f else 0.34f
+                sheenAlpha = 0.22f,
+                borderAlpha = if (highlighted) 0.72f else 0.36f
             )
             .clickable(onClick = onClick)
             .padding(horizontal = 11.dp, vertical = 6.dp)
     ) {
-        Text(
-            text = label,
-            color = textColor,
-            fontSize = 11.sp,
-            fontWeight = FontWeight.Bold
-        )
+        Text(text = label, color = textColor, fontSize = 11.sp, fontWeight = FontWeight.Bold)
     }
 }
