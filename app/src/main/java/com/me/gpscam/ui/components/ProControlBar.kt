@@ -65,10 +65,15 @@ fun ProControlBar(
         modifier = modifier
             .fillMaxWidth()
             .padding(horizontal = 12.dp)
-            .clip(shape)
-            .background(Color.Black.copy(alpha = 0.56f))
-            .border(1.dp, Color.White.copy(alpha = 0.24f), shape)
-            .padding(horizontal = 12.dp, vertical = 8.dp)
+            .liquidGlass(
+                shape = shape,
+                tintColor = Color(0xFF10141E),
+                tintAlpha = 0.44f,
+                sheenAlpha = 0.18f,
+                borderAlpha = 0.44f,
+                borderWidth = 1.1.dp
+            )
+            .padding(horizontal = 12.dp, vertical = 10.dp)
     ) {
         // Active parameter slider
         Row(
