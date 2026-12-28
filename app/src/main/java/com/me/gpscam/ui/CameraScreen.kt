@@ -500,25 +500,6 @@ fun CameraScreen(
                 }
 
                 IconButton(
-                    onClick = { showFilterStrip = !showFilterStrip },
-                    modifier = Modifier
-                        .size(34.dp)
-                        .liquidGlassCircle(
-                            tintAlpha = 0.30f,
-                            sheenAlpha = 0.24f,
-                            borderAlpha = if (selectedFilter == CameraFilter.NONE && !showFilterStrip) 0.36f else 0.78f,
-                            accentGlow = if (selectedFilter == CameraFilter.NONE && !showFilterStrip) null else Color(0xFFBF5AF2)
-                        )
-                ) {
-                    Icon(
-                        Icons.Default.FilterVintage,
-                        contentDescription = "Filters",
-                        tint = if (selectedFilter == CameraFilter.NONE && !showFilterStrip) Color.White else Color(0xFFFFD60A),
-                        modifier = Modifier.size(18.dp)
-                    )
-                }
-
-                IconButton(
                     onClick = {
                         val all = FlashOption.entries
                         flashOption = all[(all.indexOf(flashOption) + 1) % all.size]
@@ -711,56 +692,84 @@ fun CameraScreen(
                 )
             }
 
-            // Floating Liquid Glass Lens Switcher (UW / 1× / TELE)
-            if (lensFacing == CameraSelector.LENS_FACING_BACK && capabilities.backLenses.isNotEmpty()) {
-                Row(
-                    modifier = Modifier
-                        .liquidGlass(shape = RoundedCornerShape(22.dp), tintColor = Color(0xFF10141E), tintAlpha = 0.40f, sheenAlpha = 0.24f, borderAlpha = 0.44f)
-                        .padding(horizontal = 6.dp, vertical = 4.dp),
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    capabilities.backLenses.forEach { lens ->
-                        val isActive = if (selectedBackLens != null) {
-                            selectedBackLens?.cameraId == lens.cameraId && selectedBackLens?.label == lens.label
-                        } else {
-                            abs(zoomRatio - lens.targetZoomRatio) < 0.25f
-                        }
-                        val pillScale by animateFloatAsState(
-                            targetValue = if (isActive) 1.07f else 1f,
-                            animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy),
-                            label = "lensPillScale"
-                        )
-                        val displayLabel = when (lens.type) {
-                            LensType.ULTRA_WIDE -> "${lens.label} UW"
-                            LensType.TELEPHOTO -> "${lens.label} TELE"
-                            else -> lens.label
-                        }
-                        Box(
-                            modifier = Modifier
-                                .scale(pillScale)
-                                .liquidGlass(
-                                    shape = CircleShape,
-                                    tintColor = if (isActive) Color.White else Color.Transparent,
-                                    tintAlpha = if (isActive) 0.24f else 0f,
-                                    sheenAlpha = if (isActive) 0.26f else 0f,
-                                    borderAlpha = if (isActive) 0.68f else 0f,
-                                    accentGlow = if (isActive) Color(0xFFFFD60A) else null
-                                )
-                                .clickable(enabled = !isRecording) {
-                                    requestedBackLens = lens
-                                    cameraController.switchBackLensIfLogical(lens)
-                                }
-                                .padding(horizontal = 11.dp, vertical = 5.dp)
-                        ) {
-                            Text(
-                                text = if (isActive) displayLabel else lens.label,
-                                color = if (isActive) Color(0xFFFFD60A) else Color.White,
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.Bold
+            // Centered Lens Switcher (UW / 1× / TELE) + Bottom-Right Effect/Filter Icon
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp)
+            ) {
+                if (lensFacing == CameraSelector.LENS_FACING_BACK && capabilities.backLenses.isNotEmpty()) {
+                    Row(
+                        modifier = Modifier
+                            .align(Alignment.Center)
+                            .liquidGlass(shape = RoundedCornerShape(22.dp), tintColor = Color(0xFF10141E), tintAlpha = 0.40f, sheenAlpha = 0.24f, borderAlpha = 0.44f)
+                            .padding(horizontal = 6.dp, vertical = 4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        capabilities.backLenses.forEach { lens ->
+                            val isActive = if (selectedBackLens != null) {
+                                selectedBackLens?.cameraId == lens.cameraId && selectedBackLens?.label == lens.label
+                            } else {
+                                abs(zoomRatio - lens.targetZoomRatio) < 0.25f
+                            }
+                            val pillScale by animateFloatAsState(
+                                targetValue = if (isActive) 1.07f else 1f,
+                                animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy),
+                                label = "lensPillScale"
                             )
+                            val displayLabel = when (lens.type) {
+                                LensType.ULTRA_WIDE -> "${lens.label} UW"
+                                LensType.TELEPHOTO -> "${lens.label} TELE"
+                                else -> lens.label
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .scale(pillScale)
+                                    .liquidGlass(
+                                        shape = CircleShape,
+                                        tintColor = if (isActive) Color.White else Color.Transparent,
+                                        tintAlpha = if (isActive) 0.24f else 0f,
+                                        sheenAlpha = if (isActive) 0.26f else 0f,
+                                        borderAlpha = if (isActive) 0.68f else 0f,
+                                        accentGlow = if (isActive) Color(0xFFFFD60A) else null
+                                    )
+                                    .clickable(enabled = !isRecording) {
+                                        requestedBackLens = lens
+                                        cameraController.switchBackLensIfLogical(lens)
+                                    }
+                                    .padding(horizontal = 11.dp, vertical = 5.dp)
+                            ) {
+                                Text(
+                                    text = if (isActive) displayLabel else lens.label,
+                                    color = if (isActive) Color(0xFFFFD60A) else Color.White,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
                         }
                     }
+                }
+
+                // Bottom-Right Effect / Filter Icon Button (always accessible on both front & back cameras!)
+                IconButton(
+                    onClick = { showFilterStrip = !showFilterStrip },
+                    modifier = Modifier
+                        .align(Alignment.CenterEnd)
+                        .size(40.dp)
+                        .liquidGlassCircle(
+                            tintAlpha = 0.38f,
+                            sheenAlpha = 0.26f,
+                            borderAlpha = if (selectedFilter == CameraFilter.NONE && !showFilterStrip) 0.44f else 0.85f,
+                            accentGlow = if (selectedFilter == CameraFilter.NONE && !showFilterStrip) null else Color(0xFFBF5AF2)
+                        )
+                ) {
+                    Icon(
+                        Icons.Default.FilterVintage,
+                        contentDescription = "Effects & Filters",
+                        tint = if (selectedFilter == CameraFilter.NONE && !showFilterStrip) Color.White else Color(0xFFFFD60A),
+                        modifier = Modifier.size(20.dp)
+                    )
                 }
             }
 
