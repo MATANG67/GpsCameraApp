@@ -1,5 +1,6 @@
 package com.me.gpscam.ui.components
 
+import android.os.Build
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
@@ -13,6 +14,8 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.BlurredEdgeTreatment
+import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
@@ -31,7 +34,7 @@ import com.me.gpscam.model.OverlayTextAlign
 
 /**
  * Apple-style Liquid Glass GPS tag card rendered in Jetpack Compose.
- * Strictly NO BLUR: uses translucent tinted fill + diagonal specular sheen + top-lit hairline rim.
+ * Supports optional Blur ON/OFF + Blur Strength on the glass layer ONLY (text stays razor-sharp!).
  */
 @Composable
 fun LiquidGlassCard(
@@ -43,7 +46,11 @@ fun LiquidGlassCard(
     if (!config.visible) return
 
     val shape = RoundedCornerShape(config.cornerRadiusDp.dp)
-    val fillColor = Color(config.blockColorArgb).copy(alpha = config.blockOpacity.coerceIn(0f, 1f))
+    val baseAlpha = config.blockOpacity.coerceIn(0f, 1f)
+    val fillAlpha = if (config.blurEnabled) {
+        (baseAlpha + 0.14f).coerceAtMost(0.92f)
+    } else baseAlpha
+    val fillColor = Color(config.blockColorArgb).copy(alpha = fillAlpha)
     val textColor = Color(config.textColorArgb).copy(alpha = config.textOpacity.coerceIn(0f, 1f))
     val borderBase = Color(config.borderColorArgb)
     val bAlpha = config.borderOpacity.coerceIn(0f, 1f)
@@ -94,8 +101,8 @@ fun LiquidGlassCard(
     val borderBrush = Brush.verticalGradient(
         colors = listOf(
             borderBase.copy(alpha = bAlpha),
-            borderBase.copy(alpha = bAlpha * 0.42f),
-            borderBase.copy(alpha = bAlpha * 0.72f)
+            borderBase.copy(alpha = bAlpha * 0.35f),
+            borderBase.copy(alpha = bAlpha * 0.78f)
         )
     )
 
@@ -103,23 +110,6 @@ fun LiquidGlassCard(
         modifier = modifier
             .fillMaxWidth(config.boxWidthFraction.coerceIn(0.45f, 0.98f))
             .clip(shape)
-            .background(fillColor)
-            .drawBehind {
-                if (sheenAlpha > 0.005f) {
-                    drawRect(
-                        brush = Brush.linearGradient(
-                            colorStops = arrayOf(
-                                0.0f to Color.White.copy(alpha = sheenAlpha),
-                                0.35f to Color.White.copy(alpha = sheenAlpha * 0.18f),
-                                0.72f to Color.Transparent,
-                                1.0f to Color.White.copy(alpha = sheenAlpha * 0.25f)
-                            ),
-                            start = Offset.Zero,
-                            end = Offset(size.width, size.height)
-                        )
-                    )
-                }
-            }
             .then(
                 if (config.borderWidthDp > 0.05f && bAlpha > 0.01f) {
                     Modifier.border(width = config.borderWidthDp.dp, brush = borderBrush, shape = shape)
@@ -127,10 +117,56 @@ fun LiquidGlassCard(
                     Modifier
                 }
             )
-            .padding(config.paddingDp.dp)
     ) {
+        // Glass backdrop layer (separately blurred when Blur is ON so text stays crisp!)
+        val backdropBlurMod = if (config.blurEnabled && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            Modifier.blur(
+                radius = config.blurRadiusDp.coerceIn(0f, 30f).dp,
+                edgeTreatment = BlurredEdgeTreatment.Rectangle
+            )
+        } else Modifier
+
+        Box(
+            modifier = Modifier
+                .matchParentSize()
+                .then(backdropBlurMod)
+                .background(fillColor)
+                .drawBehind {
+                    // Multi-layered frosted depth sheen when blur is ON
+                    if (config.blurEnabled) {
+                        drawRect(
+                            brush = Brush.verticalGradient(
+                                colors = listOf(
+                                    Color.White.copy(alpha = 0.16f),
+                                    Color.White.copy(alpha = 0.06f),
+                                    Color.White.copy(alpha = 0.12f)
+                                )
+                            )
+                        )
+                    }
+                    // Apple-style diagonal liquid specular reflection
+                    if (sheenAlpha > 0.005f) {
+                        drawRect(
+                            brush = Brush.linearGradient(
+                                colorStops = arrayOf(
+                                    0.0f to Color.White.copy(alpha = sheenAlpha),
+                                    0.32f to Color.White.copy(alpha = sheenAlpha * 0.22f),
+                                    0.70f to Color.Transparent,
+                                    1.0f to Color.White.copy(alpha = sheenAlpha * 0.28f)
+                                ),
+                                start = Offset.Zero,
+                                end = Offset(size.width, size.height)
+                            )
+                        )
+                    }
+                }
+        )
+
+        // Sharp foreground text layer (never blurred)
         Column(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(config.paddingDp.dp),
             horizontalAlignment = colAlign
         ) {
             val gapDp = ((config.lineSpacingMultiplier - 1f).coerceAtLeast(0.08f) * 8f).dp
