@@ -216,7 +216,7 @@ private fun StyleTab(config: OverlayConfig, onChange: (OverlayConfig) -> Unit) {
             label = "Blur Strength",
             value = config.blurRadiusDp,
             valueText = "${config.blurRadiusDp.roundToInt()} dp",
-            range = 2f..30f
+            range = 2f..60f
         ) { onChange(config.copy(blurRadiusDp = it)) }
     }
 
@@ -350,6 +350,13 @@ private fun LayoutTab(config: OverlayConfig, onChange: (OverlayConfig) -> Unit) 
         valueText = String.format("%.2fx", config.lineSpacingMultiplier),
         range = 1.0f..1.8f
     ) { onChange(config.copy(lineSpacingMultiplier = it)) }
+
+    SectionLabel("Font Style")
+    ChipRow(
+        items = com.me.gpscam.model.OverlayFontFamily.entries,
+        selected = config.fontFamily,
+        label = { it.label }
+    ) { onChange(config.copy(fontFamily = it)) }
 
     SectionLabel("Font Weight")
     ChipRow(
