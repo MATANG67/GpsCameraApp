@@ -175,7 +175,9 @@ data class CameraLens(
     val equiv35mm: Float = 24f,
     val isLogicalZoom: Boolean = false,
     val targetZoomRatio: Float = 1f,
-    val isPhysicalSubId: Boolean = false
+    val isPhysicalSubId: Boolean = false,
+    val physicalSubId: String = "",
+    val fallbackZoomRatio: Float = 1f
 )
 
 data class HistogramData(

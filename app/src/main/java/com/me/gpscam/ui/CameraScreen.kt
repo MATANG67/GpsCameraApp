@@ -142,6 +142,8 @@ fun CameraScreen(
     val statusMessage by cameraController.statusMessage.collectAsState()
     val zoomRatio by cameraController.zoomRatio.collectAsState()
     val selectedBackLens by cameraController.selectedBackLens.collectAsState()
+    val activePhysicalLensInfo by cameraController.activePhysicalLensInfo.collectAsState()
+    val autoFrameStatus by cameraController.autoFrameStatus.collectAsState()
     val histogramData by cameraController.histogram.collectAsState()
     val selfieScaleRaw by cameraController.selfieScale.collectAsState()
     val selfieHint by cameraController.selfieHint.collectAsState()
@@ -178,7 +180,8 @@ fun CameraScreen(
     var captureMode by remember { mutableStateOf(CaptureMode.PHOTO) }
     var lensFacing by remember { mutableIntStateOf(CameraSelector.LENS_FACING_BACK) }
     var requestedBackLens by remember { mutableStateOf<CameraLens?>(null) }
-    var selectedResolution by remember { mutableStateOf(VideoResolution.UHD_4K) }
+    var lensSwitchNonce by remember { mutableIntStateOf(0) }
+    var selectedResolution by remember { mutableStateOf(VideoResolution.FHD_1080P) }
     var selectedFps by remember { mutableStateOf(TargetFps.FPS_60) }
     var oisEnabled by remember { mutableStateOf(true) }
     var eisEnabled by remember { mutableStateOf(true) }
@@ -269,11 +272,12 @@ fun CameraScreen(
         }
     }
 
-    val physicalLensKey = requestedBackLens?.takeIf { !it.isLogicalZoom }?.cameraId
+    val physicalLensKey = requestedBackLens?.let { "${it.cameraId}:${it.isLogicalZoom}" }
     LaunchedEffect(
         useCompatiblePreview,
         lensFacing,
         physicalLensKey,
+        lensSwitchNonce,
         captureMode,
         selectedAspectRatio,
         selectedResolution,
@@ -391,7 +395,10 @@ fun CameraScreen(
                     .pointerInput(capabilities) {
                         detectTransformGestures { _, _, zoom, _ ->
                             if (zoom != 1f) {
-                                cameraController.setZoomRatio(zoomRatio * zoom)
+                                cameraController.setZoomRatio(
+                                    cameraController.getCurrentZoomRatio() * zoom,
+                                    isManual = true
+                                )
                             }
                         }
                     }
@@ -903,9 +910,16 @@ fun CameraScreen(
                 }
             }
 
-            // Live Auto-Adjust / HI-RES / Recording / Status pills
+            // Live Auto-Adjust / Auto-Frame / Optical Lens / HI-RES / Recording / Status pills
             AnimatedVisibility(visible = captureMode == CaptureMode.HI_RES && capabilities.maxPhotoSizeLabel.isNotBlank()) {
                 InfoGlassPill("HI-RES • ${capabilities.maxPhotoSizeLabel}", VintageBrass)
+            }
+            AnimatedVisibility(visible = autoFrameStatus != null) {
+                val isOptTele = autoFrameStatus?.startsWith("TELE OPT") == true
+                InfoGlassPill(autoFrameStatus ?: "", if (isOptTele) VintageBrass else VintageTeal)
+            }
+            AnimatedVisibility(visible = lensFacing == CameraSelector.LENS_FACING_BACK && activePhysicalLensInfo != null) {
+                InfoGlassPill(activePhysicalLensInfo ?: "", VintageIvory.copy(alpha = 0.88f))
             }
             AnimatedVisibility(visible = autoScaleActive && selfieHint != null) {
                 InfoGlassPill(selfieHint ?: "", VintageTeal)
@@ -1119,11 +1133,18 @@ fun CameraScreen(
                         horizontalArrangement = Arrangement.spacedBy(4.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
+                        val activeBack = selectedBackLens
+                        val closestLogicalLabel = if (activeBack == null || activeBack.isLogicalZoom) {
+                            capabilities.backLenses
+                                .filter { it.isLogicalZoom }
+                                .minByOrNull { abs(zoomRatio - it.targetZoomRatio) }
+                                ?.label
+                        } else null
                         capabilities.backLenses.forEach { lens ->
-                            val isActive = if (selectedBackLens != null) {
-                                selectedBackLens?.cameraId == lens.cameraId && selectedBackLens?.label == lens.label
+                            val isActive = if (activeBack != null && !activeBack.isLogicalZoom) {
+                                !lens.isLogicalZoom && activeBack.cameraId == lens.cameraId
                             } else {
-                                abs(zoomRatio - lens.targetZoomRatio) < 0.25f
+                                lens.isLogicalZoom && lens.label == closestLogicalLabel
                             }
                             val pillScale by animateFloatAsState(
                                 targetValue = if (isActive) 1.06f else 1f,
@@ -1152,8 +1173,17 @@ fun CameraScreen(
                                         useAdaptiveTint = isActive
                                     )
                                     .clickable(enabled = !isRecording) {
+                                        val needsRebind = cameraController.switchBackLensIfLogical(lens)
                                         requestedBackLens = lens
-                                        cameraController.switchBackLensIfLogical(lens)
+                                        if (needsRebind) {
+                                            lensSwitchNonce++
+                                        }
+                                        val tag = when {
+                                            lens.isPhysicalSubId -> "${displayLabel} (sub-sensor ${lens.physicalSubId})"
+                                            !lens.isLogicalZoom -> "${displayLabel} (optical id:${lens.cameraId})"
+                                            else -> displayLabel
+                                        }
+                                        cameraController.showStatus(tag)
                                     }
                                     .padding(horizontal = 11.dp, vertical = 5.dp)
                             ) {

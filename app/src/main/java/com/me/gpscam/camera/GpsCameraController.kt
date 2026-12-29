@@ -162,9 +162,9 @@ class GpsCameraController(
     private var activeCaptureMode: CaptureMode = CaptureMode.PHOTO
 
     @Volatile
-    private var activeResolution: VideoResolution = VideoResolution.UHD_4K
+    private var activeResolution: VideoResolution = VideoResolution.FHD_1080P
 
-    // Hardware face detection state (zero CPU lag on 4K60 / Selfie / Group / Video)
+    // Hardware face detection & ISP zoom clarity state
     @Volatile
     private var hwFaceDetectSupported: Boolean = false
 
@@ -172,14 +172,76 @@ class GpsCameraController(
     private var hwFaceDetectMode: Int = CaptureRequest.STATISTICS_FACE_DETECT_MODE_OFF
 
     @Volatile
+    private var hwEdgeHqSupported: Boolean = false
+
+    @Volatile
+    private var hwNrHqSupported: Boolean = false
+
+    @Volatile
     private var activeSensorArray: Rect? = null
+
+    // Multi-camera logical/physical lens metadata
+    @Volatile
+    private var primaryLogicalBackId: String? = null
+
+    @Volatile
+    private var logicalMinZoom: Float = 1f
+
+    @Volatile
+    private var logicalMaxZoom: Float = 8f
+
+    @Volatile
+    private var hasOpticalTele: Boolean = false
+
+    @Volatile
+    private var activeTeleRatio: Float = 0f
+
+    @Volatile
+    private var activeWideEq35: Float = 24f
+
+    @Volatile
+    private var physicalFocalById: Map<String, Float> = emptyMap()
+
+    @Volatile
+    private var lastObservedPhysicalId: String? = null
+
+    @Volatile
+    private var manualLensZoomActive: Boolean = false
+
+    @Volatile
+    private var manualZoomHoldUntilMs: Long = 0L
+
+    // Cached active Camera2 parameters so pan/tilt crop & zoom clarity never overwrite Pro/OIS/EIS/FPS
+    @Volatile
+    private var cachedProSettings: ProSettings = ProSettings()
+
+    @Volatile
+    private var cachedOisEnabled: Boolean = true
+
+    @Volatile
+    private var cachedEisEnabled: Boolean = true
+
+    @Volatile
+    private var cachedEffectiveFps: TargetFps = TargetFps.FPS_60
+
+    // Center-Stage Tripod Auto-Framing & Auto-Zoom state
+    private val autoFrameLock = Any()
+    @Volatile
+    private var currentCropRect: Rect? = null
+    private var cropCenterX: Float = 0.5f
+    private var cropCenterY: Float = 0.5f
+    private var currentAutoZoom: Float = 1f
+    private var usingOpticalTeleMode: Boolean = false
+    private var lastTeleSwitchMs: Long = 0L
+    private var lastAutoFrameApplyMs: Long = 0L
+    private var lastAutoFrameFaceSeenMs: Long = 0L
 
     // Debounce state for smooth non-jittery auto-box scaling
     private var pendingScaleKey: String = ""
     private var pendingScaleHits: Int = 0
     private var lastAppliedScaleKey: String = ""
 
-    // Cached GPS card bitmap for 4K 60fps VideoCapture OverlayEffect
+    // Cached GPS card bitmap for 1080p 60fps VideoCapture OverlayEffect
     private data class CardCacheKey(
         val drawW: Int,
         val drawH: Int,
@@ -246,6 +308,12 @@ class GpsCameraController(
 
     private val _selectedBackLens = MutableStateFlow<CameraLens?>(null)
     val selectedBackLens: StateFlow<CameraLens?> = _selectedBackLens.asStateFlow()
+
+    private val _activePhysicalLensInfo = MutableStateFlow<String?>(null)
+    val activePhysicalLensInfo: StateFlow<String?> = _activePhysicalLensInfo.asStateFlow()
+
+    private val _autoFrameStatus = MutableStateFlow<String?>(null)
+    val autoFrameStatus: StateFlow<String?> = _autoFrameStatus.asStateFlow()
 
     private val _histogram = MutableStateFlow(HistogramData())
     val histogram: StateFlow<HistogramData> = _histogram.asStateFlow()
@@ -362,6 +430,10 @@ class GpsCameraController(
         activeLensFacing = lensFacing
         activeCaptureMode = mode
         autoTrackingActiveFlag = autoTrackingEnabled
+        cachedProSettings = proSettings
+        cachedOisEnabled = oisEnabled
+        cachedEisEnabled = eisEnabled
+        cachedEffectiveFps = targetFps
 
         cancelPendingNightBurst()
         isCapturingPhoto = false
@@ -369,6 +441,8 @@ class GpsCameraController(
         if (lensChanged || previewChanged || !autoTrackingEnabled) {
             clearTracking()
         }
+        lastObservedPhysicalId = null
+        _activePhysicalLensInfo.value = null
         applyDefaultAutoScaleForMode(lensFacing, mode)
 
         val providerFuture = ProcessCameraProvider.getInstance(context)
@@ -381,8 +455,10 @@ class GpsCameraController(
             // In Group mode, auto-prefer Ultra-Wide lens if no specific lens was forced
             val resolvedLens = if (lensFacing == CameraSelector.LENS_FACING_BACK) {
                 when {
-                    selectedLens != null && backLenses.any { it.cameraId == selectedLens.cameraId && it.label == selectedLens.label } ->
-                        selectedLens
+                    selectedLens != null ->
+                        backLenses.firstOrNull { it.cameraId == selectedLens.cameraId && it.label == selectedLens.label }
+                            ?: backLenses.firstOrNull { it.label == selectedLens.label }
+                            ?: selectedLens
                     mode == CaptureMode.GROUP ->
                         backLenses.firstOrNull { it.type == LensType.ULTRA_WIDE }
                             ?: backLenses.firstOrNull { it.type == LensType.WIDE }
@@ -393,6 +469,8 @@ class GpsCameraController(
                 }
             } else null
             _selectedBackLens.value = resolvedLens
+            manualLensZoomActive = resolvedLens != null &&
+                (resolvedLens.type == LensType.ULTRA_WIDE || resolvedLens.type == LensType.TELEPHOTO)
 
             val selector = buildSelector(lensFacing, resolvedLens)
             val caps = queryCapabilities(provider, selector, lensFacing, backLenses)
@@ -402,6 +480,7 @@ class GpsCameraController(
             activeResolution = effectiveRes
             val resSupportedFps = caps.fpsFor(effectiveRes)
             val effectiveFps = pickBestFps(targetFps, resSupportedFps)
+            cachedEffectiveFps = effectiveFps
             val exactFpsRange = caps.exactRangeFor(effectiveRes, effectiveFps)
 
             val aspectStrategy = when (aspectRatio) {
@@ -493,7 +572,7 @@ class GpsCameraController(
                 .build()
             val videoBuilder = VideoCapture.Builder(recorder)
             if (exactFpsRange != null) {
-                videoBuilder.setTargetFrameRate(exactFpsRange)
+                runCatching { videoBuilder.setTargetFrameRate(exactFpsRange) }
             }
             if (eisEnabled && caps.supportsEis) {
                 videoBuilder.setVideoStabilizationEnabled(true)
@@ -502,7 +581,7 @@ class GpsCameraController(
             videoCapture = vidCapture
 
             // Ultra-lightweight native YUV_420_888 analyzer (zero HAL RGBA conversion lag!)
-            // Drives Live Histogram, real ZSAD subject auto-tracking, and SW face detect fallback.
+            // Drives Live Histogram, ZSAD subject auto-tracking, adaptive luminance, and SW face detect fallback.
             val imageAnalysis = ImageAnalysis.Builder()
                 .setResolutionSelector(
                     ResolutionSelector.Builder()
@@ -522,14 +601,16 @@ class GpsCameraController(
             val videoOverlayEffect = if (isVideo) createVideoOverlayEffect() else null
             overlayEffect = videoOverlayEffect
 
-            fun finishBind(camera: Camera) {
+            fun finishBind(camera: Camera, targetZoomOverride: Float? = null, boundCaps: CameraCapabilities = caps) {
                 activeCamera = camera
                 activeBackCameraId = if (lensFacing == CameraSelector.LENS_FACING_BACK) {
-                    Camera2CameraInfo.from(camera.cameraInfo).cameraId
+                    runCatching { Camera2CameraInfo.from(camera.cameraInfo).cameraId }.getOrNull()
                 } else null
 
-                if (resolvedLens != null && resolvedLens.isLogicalZoom) {
-                    setZoomRatio(resolvedLens.targetZoomRatio)
+                if (targetZoomOverride != null) {
+                    setZoomRatio(targetZoomOverride, isManual = false)
+                } else if (resolvedLens != null && resolvedLens.isLogicalZoom) {
+                    setZoomRatio(resolvedLens.targetZoomRatio, isManual = false)
                 } else {
                     _zoomRatio.value = camera.cameraInfo.zoomState.value?.zoomRatio ?: 1f
                 }
@@ -537,8 +618,8 @@ class GpsCameraController(
                 camera.cameraControl.enableTorch(flashOption == FlashOption.TORCH)
                 applyProSettings(
                     pro = proSettings,
-                    ois = oisEnabled && caps.supportsOis,
-                    eis = eisEnabled && caps.supportsEis,
+                    ois = oisEnabled && boundCaps.supportsOis,
+                    eis = eisEnabled && boundCaps.supportsEis,
                     fps = effectiveFps,
                     mode = mode
                 )
@@ -610,6 +691,40 @@ class GpsCameraController(
                     lastErr = e
                 }
             }
+
+            // If an OEM HAL (e.g., Vivo/Oppo) blocks direct open of an exposed physical UW/Tele ID,
+            // seamlessly fall back to the primary logical multi-camera at the equivalent zoom ratio!
+            val fallbackId = primaryLogicalBackId
+            if (!bound &&
+                lensFacing == CameraSelector.LENS_FACING_BACK &&
+                resolvedLens != null &&
+                !resolvedLens.isLogicalZoom &&
+                fallbackId != null &&
+                fallbackId != resolvedLens.cameraId
+            ) {
+                val fallbackLens = resolvedLens.copy(
+                    cameraId = fallbackId,
+                    isLogicalZoom = true,
+                    targetZoomRatio = resolvedLens.fallbackZoomRatio.coerceIn(logicalMinZoom, logicalMaxZoom)
+                )
+                val fallbackSelector = buildSelector(lensFacing, fallbackLens)
+                val fallbackCaps = queryCapabilities(provider, fallbackSelector, lensFacing, backLenses)
+                for ((_, buildGroup) in attempts) {
+                    try {
+                        provider.unbindAll()
+                        val camera = provider.bindToLifecycle(lifecycleOwner, fallbackSelector, buildGroup())
+                        _capabilities.value = fallbackCaps
+                        _selectedBackLens.value = fallbackLens
+                        finishBind(camera, targetZoomOverride = fallbackLens.targetZoomRatio, boundCaps = fallbackCaps)
+                        bound = true
+                        _statusMessage.value = "${resolvedLens.label} via logical multi-cam"
+                        break
+                    } catch (e: Exception) {
+                        lastErr = e
+                    }
+                }
+            }
+
             if (!bound) {
                 _statusMessage.value = "Compatible mode: ${lastErr?.message?.take(40) ?: "bind failed"}"
             }
@@ -627,7 +742,7 @@ class GpsCameraController(
                 activeCaptureMode == CaptureMode.GROUP ||
                 activeCaptureMode == CaptureMode.VIDEO
             )
-        val doSwFace = shouldAutoAdjust && !hwFaceDetectSupported && (now - lastSwFaceMs >= 520L)
+        val doSwFace = (shouldAutoAdjust || autoTrackingActiveFlag) && !hwFaceDetectSupported && (now - lastSwFaceMs >= 420L)
         val doLuma = (now - lastLumaMs >= 480L)
 
         if (!doTrack && !doHist && !doSwFace && !doLuma) {
@@ -825,9 +940,197 @@ class GpsCameraController(
         val faces = arrayOfNulls<FaceDetector.Face>(6)
         val detector = FaceDetector(rotW, rotH, 6)
         val count = detector.findFaces(bmp, faces)
-        val largestEyeDist = faces.filterNotNull().maxOfOrNull { it.eyesDistance() } ?: 0f
+        val largest = faces.filterNotNull().maxByOrNull { it.eyesDistance() }
+        val largestEyeDist = largest?.eyesDistance() ?: 0f
         val eyeRatio = if (rotW > 0) largestEyeDist / rotW else 0f
         updateAutoAdjustState(count, eyeRatio, isHwBounds = false)
+
+        if (autoTrackingActiveFlag && !trackerInitialized && largest != null) {
+            val mid = android.graphics.PointF()
+            largest.getMidPoint(mid)
+            val mx = (mid.x / rotW.toFloat()).coerceIn(0f, 1f)
+            val my = (mid.y / rotH.toFloat()).coerceIn(0f, 1f)
+            // Map rotated coordinates back to unrotated sensor buffer coords
+            val (sx, sy) = when (rot) {
+                90 -> my to (1f - mx)
+                180 -> (1f - mx) to (1f - my)
+                270 -> (1f - my) to mx
+                else -> mx to my
+            }
+            handleAutoFrameFromFace(
+                sensorNormX = sx,
+                sensorNormY = sy,
+                faceSizeFrac = (eyeRatio * 2.4f).coerceIn(0.02f, 0.8f),
+                faceCount = count,
+                fromSwCroppedFrame = true
+            )
+        }
+    }
+
+    /**
+     * Hands-free Tripod Center-Stage auto-framing & distance-based auto-zoom.
+     * - Near/mid distance: pans/tilts hardware SCALER_CROP_REGION to keep the person centered.
+     * - Far distance: switches cleanly to real optical telephoto lens when available + ISP sharpening.
+     */
+    private fun handleAutoFrameFromFace(
+        sensorNormX: Float,
+        sensorNormY: Float,
+        faceSizeFrac: Float,
+        faceCount: Int,
+        fromSwCroppedFrame: Boolean = false
+    ) {
+        if (!autoTrackingActiveFlag || trackerInitialized) return
+        // In Group mode with multiple people, preserve the wide shot so nobody is cropped out
+        if (activeCaptureMode == CaptureMode.GROUP && faceCount >= 2) return
+        val now = System.currentTimeMillis()
+        if (now < manualZoomHoldUntilMs || manualLensZoomActive) return
+        val active = activeSensorArray ?: return
+        if (active.width() <= 0 || active.height() <= 0) return
+
+        lastAutoFrameFaceSeenMs = now
+
+        val desiredZoom = when {
+            faceCount >= 3 -> 1.0f
+            faceSizeFrac < 0.068f -> 3.2f
+            faceSizeFrac < 0.105f -> 2.4f
+            faceSizeFrac < 0.155f -> 1.8f
+            faceSizeFrac < 0.23f -> 1.4f
+            faceSizeFrac < 0.30f -> 1.2f
+            else -> 1.0f
+        }
+
+        val isPrimaryBack = activeLensFacing == CameraSelector.LENS_FACING_BACK &&
+            activeBackCameraId != null &&
+            activeBackCameraId == primaryLogicalBackId
+        val maxAllowedZoom = if (isPrimaryBack) {
+            logicalMaxZoom.coerceIn(1f, 4.5f)
+        } else {
+            _capabilities.value.maxZoomRatio.coerceIn(1f, 3.5f)
+        }
+
+        val targetZoom = desiredZoom.coerceIn(1f, maxAllowedZoom)
+        val teleThreshold = if (hasOpticalTele && activeTeleRatio >= 1.8f && activeTeleRatio <= maxAllowedZoom) {
+            activeTeleRatio
+        } else 0f
+
+        synchronized(autoFrameLock) {
+            if (usingOpticalTeleMode) {
+                // While on optical telephoto, prevent ping-pong oscillation because the face appears larger on tele!
+                val canExit = (now - lastTeleSwitchMs >= 1600L)
+                if (canExit && (faceCount >= 2 || faceSizeFrac >= 0.34f)) {
+                    usingOpticalTeleMode = false
+                    lastTeleSwitchMs = now
+                    currentAutoZoom = 1.4f
+                    cropCenterX = 0.5f
+                    cropCenterY = 0.5f
+                    applyCenterStageCropOrZoom(active, targetOpticalTeleZoom = null, now = now)
+                } else if (now - lastAutoFrameApplyMs >= 300L) {
+                    lastAutoFrameApplyMs = now
+                    val curZ = _zoomRatio.value.coerceAtLeast(1f)
+                    _autoFrameStatus.value = "TELE OPT · ${formatZoomLabel(curZ)}"
+                }
+                return
+            }
+
+            // Smooth center update
+            if (fromSwCroppedFrame) {
+                val errX = if (abs(sensorNormX - 0.5f) > 0.055f) (sensorNormX - 0.5f) else 0f
+                val errY = if (abs(sensorNormY - 0.5f) > 0.055f) (sensorNormY - 0.5f) else 0f
+                val curZ = currentAutoZoom.coerceAtLeast(1.01f)
+                cropCenterX = (cropCenterX + ((errX / curZ) * 0.25f).coerceIn(-0.045f, 0.045f)).coerceIn(0f, 1f)
+                cropCenterY = (cropCenterY + ((errY / curZ) * 0.25f).coerceIn(-0.045f, 0.045f)).coerceIn(0f, 1f)
+            } else {
+                val dx = sensorNormX - cropCenterX
+                val dy = sensorNormY - cropCenterY
+                if (abs(dx) > 0.032f) cropCenterX = (cropCenterX + dx * 0.20f).coerceIn(0f, 1f)
+                if (abs(dy) > 0.032f) cropCenterY = (cropCenterY + dy * 0.20f).coerceIn(0f, 1f)
+            }
+
+            // Gentle zoom smoothing; provide mild pan headroom (1.28×) when person stands off-center
+            val offCenterDist = hypot((sensorNormX - 0.5f).toDouble(), (sensorNormY - 0.5f).toDouble()).toFloat()
+            val panCushionZoom = if (offCenterDist > 0.14f && faceCount == 1) 1.28f else 1.0f
+            val finalTargetZoom = maxOf(targetZoom, panCushionZoom).coerceIn(1f, maxAllowedZoom)
+            if (abs(finalTargetZoom - currentAutoZoom) > 0.08f) {
+                currentAutoZoom += (finalTargetZoom - currentAutoZoom) * 0.14f
+            } else {
+                currentAutoZoom = finalTargetZoom
+            }
+
+            // Switch to REAL optical telephoto when subject walks far away on primary logical multi-camera!
+            if (isPrimaryBack &&
+                teleThreshold >= 1.8f &&
+                finalTargetZoom >= teleThreshold - 0.1f &&
+                currentAutoZoom >= teleThreshold * 0.72f &&
+                (now - lastTeleSwitchMs >= 1600L)
+            ) {
+                usingOpticalTeleMode = true
+                lastTeleSwitchMs = now
+                currentCropRect = null
+                val optZ = maxOf(teleThreshold, finalTargetZoom).coerceIn(logicalMinZoom, maxAllowedZoom)
+                applyCenterStageCropOrZoom(active, targetOpticalTeleZoom = optZ, now = now)
+                return
+            }
+
+            if (now - lastAutoFrameApplyMs >= 95L) {
+                applyCenterStageCropOrZoom(active, targetOpticalTeleZoom = null, now = now)
+            }
+        }
+    }
+
+    private fun applyCenterStageCropOrZoom(
+        active: Rect,
+        targetOpticalTeleZoom: Float?,
+        now: Long
+    ) {
+        lastAutoFrameApplyMs = now
+        if (targetOpticalTeleZoom != null) {
+            currentCropRect = null
+            _autoFrameStatus.value = "TELE OPT · ${formatZoomLabel(targetOpticalTeleZoom)}"
+            mainExecutor.execute {
+                val camera = activeCamera ?: return@execute
+                pushCamera2Options(cropRect = null, effectiveZoom = targetOpticalTeleZoom)
+                runCatching { camera.cameraControl.setZoomRatio(targetOpticalTeleZoom) }
+                _zoomRatio.value = targetOpticalTeleZoom
+            }
+            return
+        }
+
+        val z = currentAutoZoom.coerceIn(1f, 3.6f)
+        if (z <= 1.04f) {
+            val hadCrop = currentCropRect != null
+            currentCropRect = null
+            _autoFrameStatus.value = null
+            if (hadCrop || abs(_zoomRatio.value - 1f) > 0.08f && !manualLensZoomActive) {
+                mainExecutor.execute {
+                    if (!manualLensZoomActive && abs(_zoomRatio.value - 1f) > 0.08f) {
+                        runCatching { activeCamera?.cameraControl?.setZoomRatio(1f) }
+                        _zoomRatio.value = 1f
+                    }
+                    pushCamera2Options(cropRect = null, effectiveZoom = 1f)
+                }
+            }
+            return
+        }
+
+        val cropW = ((active.width() / z).roundToInt() and 1.inv()).coerceIn((active.width() / 4).coerceAtLeast(16), active.width())
+        val cropH = ((active.height() / z).roundToInt() and 1.inv()).coerceIn((active.height() / 4).coerceAtLeast(16), active.height())
+        val halfW = cropW / 2
+        val halfH = cropH / 2
+        val cx = (active.left + active.width() * cropCenterX).roundToInt()
+            .coerceIn(active.left + halfW, active.right - halfW)
+        val cy = (active.top + active.height() * cropCenterY).roundToInt()
+            .coerceIn(active.top + halfH, active.bottom - halfH)
+        val rect = Rect(cx - halfW, cy - halfH, cx + halfW, cy + halfH)
+
+        currentCropRect = rect
+        _autoFrameStatus.value = "CENTER · ${formatZoomLabel(z)}"
+        mainExecutor.execute {
+            if (!manualLensZoomActive && abs(_zoomRatio.value - 1f) > 0.08f && !usingOpticalTeleMode) {
+                runCatching { activeCamera?.cameraControl?.setZoomRatio(1f) }
+                _zoomRatio.value = 1f
+            }
+            pushCamera2Options(cropRect = rect, effectiveZoom = z)
+        }
     }
 
     private fun updateAutoAdjustState(faceCount: Int, largestRatio: Float, isHwBounds: Boolean) {
@@ -1022,14 +1325,40 @@ class GpsCameraController(
                 templateMean = patchMean(templatePatch)
             }
 
-            val (vx, vy) = bufferToViewNorm(trackCx / gw, trackCy / gh, vw, vh, gw, gh, rot, isFront)
+            val bx = (trackCx / gw).coerceIn(0f, 1f)
+            val by = (trackCy / gh).coerceIn(0f, 1f)
+            val offCenter = hypot((bx - 0.5f).toDouble(), (by - 0.5f).toDouble()).toFloat()
+            val isPanning = offCenter > 0.09f
+
+            // Closed-loop hardware Center-Stage gimbal crop: physically centers the tapped subject in the video!
+            val active = activeSensorArray
+            if (active != null && active.width() > 0 && active.height() > 0 && now >= manualZoomHoldUntilMs && !usingOpticalTeleMode) {
+                synchronized(autoFrameLock) {
+                    if (isPanning && currentAutoZoom < 1.45f) {
+                        val targetCushion = if (offCenter > 0.24f) 1.65f else 1.45f
+                        currentAutoZoom += (targetCushion - currentAutoZoom) * 0.18f
+                    }
+                    if (currentAutoZoom > 1.08f) {
+                        val errX = if (abs(bx - 0.5f) > 0.06f) (bx - 0.5f) else 0f
+                        val errY = if (abs(by - 0.5f) > 0.06f) (by - 0.5f) else 0f
+                        val curZ = currentAutoZoom.coerceAtLeast(1.01f)
+                        cropCenterX = (cropCenterX + ((errX / curZ) * 0.24f).coerceIn(-0.04f, 0.04f)).coerceIn(0f, 1f)
+                        cropCenterY = (cropCenterY + ((errY / curZ) * 0.24f).coerceIn(-0.04f, 0.04f)).coerceIn(0f, 1f)
+                        if (now - lastAutoFrameApplyMs >= 95L) {
+                            applyCenterStageCropOrZoom(active, targetOpticalTeleZoom = null, now = now)
+                        }
+                    }
+                }
+            }
+
+            val (vx, vy) = bufferToViewNorm(bx, by, vw, vh, gw, gh, rot, isFront)
             _trackedSubject.value = TrackedSubject(
                 normX = vx,
                 normY = vy,
                 boxSizeNorm = 0.16f,
                 confidence = confidence,
                 isSearching = false,
-                label = "TRACKING"
+                label = if (isPanning && currentAutoZoom > 1.08f) "CENTERING" else "TRACKING"
             )
 
             // Continuously steer hardware AF/AE/AWB onto moving subject!
@@ -1168,15 +1497,24 @@ class GpsCameraController(
 
     fun switchBackLensIfLogical(lens: CameraLens): Boolean {
         _selectedBackLens.value = lens
-        if (lens.isLogicalZoom || activeBackCameraId == lens.cameraId) {
-            setZoomRatio(lens.targetZoomRatio)
+        manualLensZoomActive = lens.type == LensType.ULTRA_WIDE || lens.type == LensType.TELEPHOTO
+        synchronized(autoFrameLock) {
+            currentCropRect = null
+            currentAutoZoom = 1f
+            usingOpticalTeleMode = false
+        }
+        _autoFrameStatus.value = null
+        // Only apply zoom directly if we are ALREADY bound to this exact cameraId!
+        if (activeBackCameraId != null && activeBackCameraId == lens.cameraId) {
+            setZoomRatio(lens.targetZoomRatio, isManual = true)
             return false
         }
         return true
     }
 
     private fun buildSelector(lensFacing: Int, selectedLens: CameraLens?): CameraSelector {
-        if (lensFacing == CameraSelector.LENS_FACING_BACK && selectedLens != null && !selectedLens.isLogicalZoom) {
+        // Always honor selectedLens.cameraId (even for logical zoom!) so multi-cam ID "4" isn't dropped for "0"
+        if (lensFacing == CameraSelector.LENS_FACING_BACK && selectedLens != null) {
             return CameraSelector.Builder()
                 .requireLensFacing(CameraSelector.LENS_FACING_BACK)
                 .addCameraFilter { cameras ->
@@ -1191,94 +1529,267 @@ class GpsCameraController(
     }
 
     private fun discoverBackLenses(provider: ProcessCameraProvider): List<CameraLens> {
-        val exposedBackIds = provider.availableCameraInfos.mapNotNull { info ->
+        val exposedInfos = provider.availableCameraInfos.mapNotNull { info ->
             runCatching {
                 val c2 = Camera2CameraInfo.from(info)
                 val facing = c2.getCameraCharacteristic(CameraCharacteristics.LENS_FACING)
-                if (facing == CameraCharacteristics.LENS_FACING_BACK) c2.cameraId else null
+                if (facing == CameraCharacteristics.LENS_FACING_BACK) c2.cameraId to info else null
             }.getOrNull()
-        }.toSet()
-
+        }.toMap()
+        val exposedBackIds = exposedInfos.keys
         val mgr = cameraManager
-        val physicalSpecs = mutableListOf<Triple<String, Float, Boolean>>()
 
+        // Score exposed back cameras to find the true primary LOGICAL_MULTI_CAMERA (not just first ID "0")
+        var bestPrimaryId = exposedBackIds.firstOrNull() ?: "0"
+        var bestScore = Float.NEGATIVE_INFINITY
+        var bestMinZoom = 1f
+        var bestMaxZoom = 8f
+        var bestHasZoomRange = false
+        val primaryPhySet = mutableSetOf<String>()
+
+        for ((id, info) in exposedInfos) {
+            var isLogical = false
+            var phyIds: Set<String> = emptySet()
+            var minZ = info.zoomState.value?.minZoomRatio ?: 1f
+            var maxZ = info.zoomState.value?.maxZoomRatio ?: 8f
+            var hasRange = info.zoomState.value != null
+
+            if (mgr != null) {
+                runCatching {
+                    val chars = mgr.getCameraCharacteristics(id)
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                        val caps = chars.get(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES)
+                        isLogical = caps?.contains(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES_LOGICAL_MULTI_CAMERA) == true
+                        phyIds = chars.physicalCameraIds.orEmpty()
+                    }
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                        chars.get(CameraCharacteristics.CONTROL_ZOOM_RATIO_RANGE)?.let { range ->
+                            minZ = minOf(minZ, range.lower)
+                            maxZ = maxOf(maxZ, range.upper)
+                            hasRange = true
+                        }
+                    }
+                }
+            }
+            val score = (if (isLogical) 10_000f else 0f) +
+                (if (phyIds.size >= 2) 2_500f else 0f) +
+                ((maxZ - minZ).coerceIn(0f, 50f) * 100f) +
+                (if (minZ < 0.95f) 500f else 0f) +
+                (if (id == "0") 10f else 0f)
+            if (score > bestScore) {
+                bestScore = score
+                bestPrimaryId = id
+                bestMinZoom = minZ
+                bestMaxZoom = maxZ
+                bestHasZoomRange = hasRange
+                primaryPhySet.clear()
+                primaryPhySet.addAll(phyIds)
+            }
+        }
+
+        primaryLogicalBackId = bestPrimaryId
+        logicalMinZoom = bestMinZoom
+        logicalMaxZoom = bestMaxZoom.coerceAtLeast(2f)
+
+        // Gather ALL physical sensor specs from exposed IDs, logical physicalCameraIds, and cameraIdList
+        data class Spec(val id: String, val eq35: Float, val isExposed: Boolean, val inPrimaryPhy: Boolean)
+        val specsById = linkedMapOf<String, Spec>()
+        val focalMap = mutableMapOf<String, Float>()
+
+        fun recordSpec(id: String, isExposed: Boolean, inPrimaryPhy: Boolean) {
+            if (mgr != null) {
+                runCatching {
+                    val chars = mgr.getCameraCharacteristics(id)
+                    if (chars.get(CameraCharacteristics.LENS_FACING) != CameraCharacteristics.LENS_FACING_BACK) return@runCatching
+                    val eq = computeEquiv35(chars) ?: return@runCatching
+                    focalMap[id] = eq
+                    val prev = specsById[id]
+                    specsById[id] = Spec(
+                        id = id,
+                        eq35 = eq,
+                        isExposed = isExposed || (prev?.isExposed == true),
+                        inPrimaryPhy = inPrimaryPhy || (prev?.inPrimaryPhy == true)
+                    )
+                }
+            }
+        }
+
+        exposedBackIds.forEach { recordSpec(it, isExposed = true, inPrimaryPhy = it in primaryPhySet) }
+        primaryPhySet.forEach { recordSpec(it, isExposed = it in exposedBackIds, inPrimaryPhy = true) }
         if (mgr != null) {
             runCatching {
                 for (id in mgr.cameraIdList) {
-                    val chars = mgr.getCameraCharacteristics(id)
-                    if (chars.get(CameraCharacteristics.LENS_FACING) != CameraCharacteristics.LENS_FACING_BACK) continue
-                    val eq = computeEquiv35(chars)
-                    if (eq != null) physicalSpecs.add(Triple(id, eq, id in exposedBackIds))
+                    recordSpec(id, isExposed = id in exposedBackIds, inPrimaryPhy = id in primaryPhySet)
                 }
             }
         }
 
-        if (physicalSpecs.isEmpty()) {
-            provider.availableCameraInfos.forEach { info ->
+        if (specsById.isEmpty()) {
+            exposedInfos.forEach { (id, info) ->
                 runCatching {
                     val c2 = Camera2CameraInfo.from(info)
-                    if (c2.getCameraCharacteristic(CameraCharacteristics.LENS_FACING) != CameraCharacteristics.LENS_FACING_BACK) return@runCatching
                     val f = c2.getCameraCharacteristic(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS)?.firstOrNull() ?: return@runCatching
                     val sw = c2.getCameraCharacteristic(CameraCharacteristics.SENSOR_INFO_PHYSICAL_SIZE)?.width ?: return@runCatching
-                    if (sw > 0f) physicalSpecs.add(Triple(c2.cameraId, f * 36f / sw, true))
-                }
-            }
-        }
-
-        val primaryId = exposedBackIds.firstOrNull() ?: physicalSpecs.firstOrNull()?.first ?: "0"
-        var minZoom = 1f
-        var maxZoom = 8f
-        if (mgr != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            runCatching {
-                mgr.getCameraCharacteristics(primaryId).get(CameraCharacteristics.CONTROL_ZOOM_RATIO_RANGE)?.let { range ->
-                    minZoom = range.lower
-                    maxZoom = range.upper
-                }
-            }
-        }
-        provider.availableCameraInfos.firstOrNull {
-            runCatching { Camera2CameraInfo.from(it).cameraId == primaryId }.getOrDefault(false)
-        }?.zoomState?.value?.let { zs ->
-            minZoom = minOf(minZoom, zs.minZoomRatio)
-            maxZoom = maxOf(maxZoom, zs.maxZoomRatio)
-        }
-
-        val wideEq = physicalSpecs.minByOrNull { abs(it.second - 24f) }?.second ?: 24f
-        val result = mutableListOf<CameraLens>()
-
-        val directlyExposed = physicalSpecs.filter { it.third }.sortedBy { it.second }
-        if (directlyExposed.map { classifyFocal(it.second) }.toSet().size >= 2) {
-            directlyExposed.filter { classifyFocal(it.second) == LensType.ULTRA_WIDE }
-                .minByOrNull { it.second }
-                ?.let { (id, eq, _) ->
-                    result.add(CameraLens(id, LensType.ULTRA_WIDE, formatZoomLabel((eq / wideEq).coerceIn(0.4f, 0.9f)), eq))
-                }
-            directlyExposed.minByOrNull { abs(it.second - 24f) }
-                ?.let { (id, eq, _) ->
-                    result.add(CameraLens(id, LensType.WIDE, "1×", eq))
-                }
-            directlyExposed.filter { classifyFocal(it.second) == LensType.TELEPHOTO }
-                .sortedBy { it.second }
-                .forEach { (id, eq, _) ->
-                    val label = formatZoomLabel((eq / wideEq).coerceAtLeast(1.8f))
-                    if (result.none { it.label == label }) {
-                        result.add(CameraLens(id, LensType.TELEPHOTO, label, eq))
+                    if (sw > 0f) {
+                        val eq = f * 36f / sw
+                        focalMap[id] = eq
+                        specsById[id] = Spec(id, eq, isExposed = true, inPrimaryPhy = id in primaryPhySet)
                     }
                 }
+            }
         }
 
-        if (result.none { it.type == LensType.ULTRA_WIDE } && minZoom < 0.95f) {
-            result.add(CameraLens(primaryId, LensType.ULTRA_WIDE, formatZoomLabel(minZoom), 24f * minZoom, isLogicalZoom = true, targetZoomRatio = minZoom))
+        physicalFocalById = focalMap
+        val allSpecs = specsById.values.toList()
+        val wideEq = allSpecs.minByOrNull { abs(it.eq35 - 24f) }?.eq35 ?: 24f
+        activeWideEq35 = wideEq
+
+        val result = mutableListOf<CameraLens>()
+
+        // 1. Ultra-Wide (< 21mm) — prefer directly exposed standalone ID, else hidden physicalSubId inside logical multi-cam
+        val uwCandidates = allSpecs.filter { classifyFocal(it.eq35) == LensType.ULTRA_WIDE }.sortedBy { it.eq35 }
+        val directUw = uwCandidates.firstOrNull { it.isExposed && it.id != bestPrimaryId }
+        val hiddenUw = uwCandidates.firstOrNull { it.inPrimaryPhy }
+            ?: uwCandidates.firstOrNull { !bestHasZoomRange || bestMinZoom < 0.96f }
+        if (directUw != null) {
+            val ratio = (directUw.eq35 / wideEq).coerceIn(0.45f, 0.9f)
+            result.add(
+                CameraLens(
+                    cameraId = directUw.id,
+                    type = LensType.ULTRA_WIDE,
+                    label = formatZoomLabel(ratio),
+                    equiv35mm = directUw.eq35,
+                    isLogicalZoom = false,
+                    targetZoomRatio = 1f,
+                    isPhysicalSubId = false,
+                    physicalSubId = directUw.id,
+                    fallbackZoomRatio = ratio.coerceIn(bestMinZoom, 0.95f)
+                )
+            )
+        } else if (hiddenUw != null && (!bestHasZoomRange || bestMinZoom < 0.96f)) {
+            val rawRatio = (hiddenUw.eq35 / wideEq).coerceIn(0.45f, 0.9f)
+            val targetZ = if (bestHasZoomRange) maxOf(bestMinZoom, rawRatio).coerceAtMost(0.95f) else rawRatio
+            result.add(
+                CameraLens(
+                    cameraId = bestPrimaryId,
+                    type = LensType.ULTRA_WIDE,
+                    label = formatZoomLabel(targetZ),
+                    equiv35mm = hiddenUw.eq35,
+                    isLogicalZoom = true,
+                    targetZoomRatio = targetZ,
+                    isPhysicalSubId = true,
+                    physicalSubId = hiddenUw.id,
+                    fallbackZoomRatio = targetZ
+                )
+            )
+        } else if (bestMinZoom < 0.95f) {
+            result.add(
+                CameraLens(
+                    cameraId = bestPrimaryId,
+                    type = LensType.ULTRA_WIDE,
+                    label = formatZoomLabel(bestMinZoom),
+                    equiv35mm = wideEq * bestMinZoom,
+                    isLogicalZoom = true,
+                    targetZoomRatio = bestMinZoom,
+                    fallbackZoomRatio = bestMinZoom
+                )
+            )
         }
-        if (result.none { it.type == LensType.WIDE }) {
-            result.add(CameraLens(primaryId, LensType.WIDE, "1×", wideEq, isLogicalZoom = true, targetZoomRatio = 1f))
+
+        // 2. Wide (1×) — ALWAYS bind primaryLogicalId so pinch-zoom & Tripod Auto-Zoom have full optical lens access!
+        result.add(
+            CameraLens(
+                cameraId = bestPrimaryId,
+                type = LensType.WIDE,
+                label = "1×",
+                equiv35mm = wideEq,
+                isLogicalZoom = true,
+                targetZoomRatio = 1f,
+                physicalSubId = bestPrimaryId,
+                fallbackZoomRatio = 1f
+            )
+        )
+
+        // 3. Telephoto (> 35mm) — discover BOTH directly exposed physical tele IDs AND hidden physicalSubIds!
+        val teleCandidates = allSpecs.filter { classifyFocal(it.eq35) == LensType.TELEPHOTO }.sortedBy { it.eq35 }
+        val opticalTeleRatios = mutableListOf<Float>()
+        for (spec in teleCandidates) {
+            val ratio = (spec.eq35 / wideEq).coerceAtLeast(1.8f)
+            // Avoid duplicate pills for essentially the same focal length (e.g. exposed + logical alias)
+            if (opticalTeleRatios.any { abs(it - ratio) < 0.35f }) continue
+
+            if (spec.isExposed && spec.id != bestPrimaryId) {
+                opticalTeleRatios.add(ratio)
+                result.add(
+                    CameraLens(
+                        cameraId = spec.id,
+                        type = LensType.TELEPHOTO,
+                        label = formatZoomLabel(ratio),
+                        equiv35mm = spec.eq35,
+                        isLogicalZoom = false,
+                        targetZoomRatio = 1f,
+                        isPhysicalSubId = false,
+                        physicalSubId = spec.id,
+                        fallbackZoomRatio = ratio.coerceIn(1.8f, logicalMaxZoom.coerceAtLeast(ratio))
+                    )
+                )
+            } else if (spec.inPrimaryPhy || (!bestHasZoomRange || ratio <= logicalMaxZoom + 0.25f)) {
+                val targetZ = ratio.coerceIn(1.8f, logicalMaxZoom.coerceAtLeast(ratio))
+                opticalTeleRatios.add(targetZ)
+                result.add(
+                    CameraLens(
+                        cameraId = bestPrimaryId,
+                        type = LensType.TELEPHOTO,
+                        label = formatZoomLabel(targetZ),
+                        equiv35mm = spec.eq35,
+                        isLogicalZoom = true,
+                        targetZoomRatio = targetZ,
+                        isPhysicalSubId = true,
+                        physicalSubId = spec.id,
+                        fallbackZoomRatio = targetZ
+                    )
+                )
+            }
         }
-        if (result.none { it.type == LensType.TELEPHOTO }) {
-            listOf(2f, 3f, 5f, 10f).filter { it <= maxZoom }.forEach { z ->
+
+        val smallestOpticalTele = opticalTeleRatios.minOrNull() ?: 0f
+        hasOpticalTele = smallestOpticalTele >= 1.8f
+        activeTeleRatio = smallestOpticalTele
+
+        // Add logical zoom stops if no optical telephoto sensors were found (or add helpful 2×/5× stops if well separated)
+        if (opticalTeleRatios.isEmpty()) {
+            listOf(2f, 3f, 5f, 10f).filter { it <= logicalMaxZoom }.forEach { z ->
                 val label = "${z.toInt()}×"
                 if (result.none { it.label == label }) {
-                    result.add(CameraLens(primaryId, LensType.TELEPHOTO, label, 24f * z, isLogicalZoom = true, targetZoomRatio = z))
+                    result.add(
+                        CameraLens(
+                            cameraId = bestPrimaryId,
+                            type = LensType.TELEPHOTO,
+                            label = label,
+                            equiv35mm = wideEq * z,
+                            isLogicalZoom = true,
+                            targetZoomRatio = z,
+                            fallbackZoomRatio = z
+                        )
+                    )
                 }
+            }
+        } else {
+            // Keep UI clean: add 5× or 10× only if clearly beyond real optical tele stop and within zoom range
+            listOf(5f, 10f).filter { z ->
+                z <= logicalMaxZoom && opticalTeleRatios.none { abs(it - z) < 1.2f } && z > (opticalTeleRatios.maxOrNull() ?: 0f) + 1.0f
+            }.forEach { z ->
+                result.add(
+                    CameraLens(
+                        cameraId = bestPrimaryId,
+                        type = LensType.TELEPHOTO,
+                        label = "${z.toInt()}×",
+                        equiv35mm = wideEq * z,
+                        isLogicalZoom = true,
+                        targetZoomRatio = z,
+                        fallbackZoomRatio = z
+                    )
+                )
             }
         }
 
@@ -1415,26 +1926,74 @@ class GpsCameraController(
             ext.setCaptureRequestOption(CaptureRequest.CONTROL_SCENE_MODE, CaptureRequest.CONTROL_SCENE_MODE_NIGHT)
         }
 
-        // Zero-CPU-lag hardware face detection for Selfie / Group / Video auto-box scaling!
-        if (hwFaceDetectSupported && hwFaceDetectMode != CaptureRequest.STATISTICS_FACE_DETECT_MODE_OFF) {
+        val trackFaces = hwFaceDetectSupported && hwFaceDetectMode != CaptureRequest.STATISTICS_FACE_DETECT_MODE_OFF
+        if (trackFaces) {
             ext.setCaptureRequestOption(CaptureRequest.STATISTICS_FACE_DETECT_MODE, hwFaceDetectMode)
+        }
+
+        // Lightweight session callback for active physical sensor badge (API 29+) & zero-CPU HW face tracking
+        if (trackFaces || Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             ext.setSessionCaptureCallback(object : CameraCaptureSession.CaptureCallback() {
                 override fun onCaptureCompleted(
                     session: CameraCaptureSession,
                     request: CaptureRequest,
                     result: TotalCaptureResult
                 ) {
-                    if (!analysisNeedsSelfieHelper) return
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && activeLensFacing == CameraSelector.LENS_FACING_BACK) {
+                        val physId = runCatching {
+                            result.get(CaptureResult.LOGICAL_MULTI_CAMERA_ACTIVE_PHYSICAL_ID)
+                        }.getOrNull()
+                        if (!physId.isNullOrEmpty() && physId != lastObservedPhysicalId) {
+                            lastObservedPhysicalId = physId
+                            val eq = physicalFocalById[physId]
+                            val badge = if (eq != null) {
+                                val wide = activeWideEq35.coerceAtLeast(1f)
+                                val label = when (classifyFocal(eq)) {
+                                    LensType.ULTRA_WIDE -> "${formatZoomLabel((eq / wide).coerceIn(0.45f, 0.9f))} UW"
+                                    LensType.TELEPHOTO -> "${formatZoomLabel((eq / wide).coerceAtLeast(1.8f))} TELE"
+                                    else -> "1× WIDE"
+                                }
+                                "$label · PHY $physId"
+                            } else {
+                                "PHY $physId"
+                            }
+                            _activePhysicalLensInfo.value = badge
+                        }
+                    }
+
+                    if (!trackFaces) return
+                    if (!analysisNeedsSelfieHelper && !autoTrackingActiveFlag) return
+
                     val now = System.currentTimeMillis()
-                    if (now - lastHwFaceMs < 320L) return
+                    val minInterval = if (autoTrackingActiveFlag && !trackerInitialized) 110L else 320L
+                    if (now - lastHwFaceMs < minInterval) return
                     lastHwFaceMs = now
 
                     val faces = result.get(CaptureResult.STATISTICS_FACES) ?: return
-                    val activeW = activeSensorArray?.width()?.toFloat() ?: 0f
-                    val maxRatio = if (activeW > 0f) {
-                        faces.maxOfOrNull { it.bounds.width().toFloat() / activeW } ?: 0f
-                    } else 0f
-                    updateAutoAdjustState(faces.size, maxRatio, isHwBounds = true)
+                    val active = activeSensorArray ?: return
+                    val activeW = active.width().toFloat()
+                    val activeH = active.height().toFloat()
+                    if (activeW <= 0f || activeH <= 0f) return
+
+                    if (analysisNeedsSelfieHelper) {
+                        val maxRatio = faces.maxOfOrNull { it.bounds.width().toFloat() / activeW } ?: 0f
+                        updateAutoAdjustState(faces.size, maxRatio, isHwBounds = true)
+                    }
+
+                    if (autoTrackingActiveFlag && !trackerInitialized && faces.isNotEmpty()) {
+                        val largest = faces.maxByOrNull { it.bounds.width() * it.bounds.height() } ?: return
+                        val fx = ((largest.bounds.exactCenterX() - active.left) / activeW).coerceIn(0f, 1f)
+                        val fy = ((largest.bounds.exactCenterY() - active.top) / activeH).coerceIn(0f, 1f)
+                        val sizeFrac = (max(largest.bounds.width(), largest.bounds.height()).toFloat() /
+                            min(activeW, activeH)).coerceIn(0.02f, 0.95f)
+                        handleAutoFrameFromFace(
+                            sensorNormX = fx,
+                            sensorNormY = fy,
+                            faceSizeFrac = sizeFrac,
+                            faceCount = faces.size,
+                            fromSwCroppedFrame = false
+                        )
+                    }
                 }
             })
         }
@@ -1460,11 +2019,30 @@ class GpsCameraController(
         pro: ProSettings,
         ois: Boolean = _capabilities.value.supportsOis,
         eis: Boolean = _capabilities.value.supportsEis,
-        fps: TargetFps = TargetFps.FPS_30,
+        fps: TargetFps = TargetFps.FPS_60,
         mode: CaptureMode = CaptureMode.PHOTO
     ) {
+        cachedProSettings = pro
+        cachedOisEnabled = ois
+        cachedEisEnabled = eis
+        cachedEffectiveFps = fps
+        activeCaptureMode = mode
+        val effZoom = if (usingOpticalTeleMode) _zoomRatio.value else maxOf(_zoomRatio.value, currentAutoZoom)
+        pushCamera2Options(cropRect = currentCropRect, effectiveZoom = effZoom)
+    }
+
+    /**
+     * Unified Camera2 option applier so Center-Stage SCALER_CROP_REGION, ISP zoom clarity sharpening,
+     * OIS/EIS, FPS range, and Pro controls never overwrite each other.
+     */
+    private fun pushCamera2Options(cropRect: Rect?, effectiveZoom: Float) {
         val camera = activeCamera ?: return
         val caps = _capabilities.value
+        val pro = cachedProSettings
+        val ois = cachedOisEnabled
+        val eis = cachedEisEnabled
+        val fps = cachedEffectiveFps
+        val mode = activeCaptureMode
         val c2Control = Camera2CameraControl.from(camera.cameraControl)
 
         val optionsBuilder = CaptureRequestOptions.Builder()
@@ -1481,6 +2059,26 @@ class GpsCameraController(
 
         if (hwFaceDetectSupported && hwFaceDetectMode != CaptureRequest.STATISTICS_FACE_DETECT_MODE_OFF) {
             optionsBuilder.setCaptureRequestOption(CaptureRequest.STATISTICS_FACE_DETECT_MODE, hwFaceDetectMode)
+        }
+
+        // Real hardware pan/tilt/zoom sensor crop for Tripod Center-Stage (omitted during optical tele zoom)
+        if (cropRect != null && !cropRect.isEmpty) {
+            optionsBuilder.setCaptureRequestOption(CaptureRequest.SCALER_CROP_REGION, cropRect)
+        }
+
+        // Enhance Zoom Clarity with ISP edge sharpening + high-quality noise reduction when zoomed >= 1.45×
+        val boostClarity = effectiveZoom >= 1.45f
+        if (hwEdgeHqSupported) {
+            optionsBuilder.setCaptureRequestOption(
+                CaptureRequest.EDGE_MODE,
+                if (boostClarity) CaptureRequest.EDGE_MODE_HIGH_QUALITY else CaptureRequest.EDGE_MODE_FAST
+            )
+        }
+        if (hwNrHqSupported) {
+            optionsBuilder.setCaptureRequestOption(
+                CaptureRequest.NOISE_REDUCTION_MODE,
+                if (boostClarity) CaptureRequest.NOISE_REDUCTION_MODE_HIGH_QUALITY else CaptureRequest.NOISE_REDUCTION_MODE_FAST
+            )
         }
 
         // Only apply exact FPS range in VIDEO mode using the per-resolution verified table
@@ -1534,11 +2132,29 @@ class GpsCameraController(
         runCatching { c2Control.setCaptureRequestOptions(optionsBuilder.build()) }
     }
 
-    fun setZoomRatio(ratio: Float) {
+    fun getCurrentZoomRatio(): Float = _zoomRatio.value
+
+    fun setZoomRatio(ratio: Float, isManual: Boolean = true) {
         val camera = activeCamera ?: return
         val caps = _capabilities.value
+        val prevZoom = _zoomRatio.value
         val clamped = ratio.coerceIn(caps.minZoomRatio, caps.maxZoomRatio)
-        camera.cameraControl.setZoomRatio(clamped)
+
+        if (isManual) {
+            manualZoomHoldUntilMs = System.currentTimeMillis() + 6_000L
+            val hadCrop = currentCropRect != null
+            synchronized(autoFrameLock) {
+                currentCropRect = null
+                currentAutoZoom = 1f
+                usingOpticalTeleMode = false
+            }
+            _autoFrameStatus.value = null
+            // Clear SCALER_CROP_REGION or update ISP clarity when crossing 1.45×
+            if (hadCrop || (prevZoom < 1.45f) != (clamped < 1.45f)) {
+                pushCamera2Options(cropRect = null, effectiveZoom = clamped)
+            }
+        }
+        runCatching { camera.cameraControl.setZoomRatio(clamped) }
         _zoomRatio.value = clamped
     }
 
@@ -1558,6 +2174,7 @@ class GpsCameraController(
         if (vw <= 1f || vh <= 1f) return
         val vx = (viewX / vw).coerceIn(0.05f, 0.95f)
         val vy = (viewY / vh).coerceIn(0.05f, 0.95f)
+        manualZoomHoldUntilMs = 0L
         focusAt(viewX, viewY, lockTracking = true)
         synchronized(trackLock) {
             trackVelX = 0f
@@ -1565,6 +2182,10 @@ class GpsCameraController(
             trackLostFrames = 0
             pendingTrackView = vx to vy
             trackerInitialized = false
+        }
+        synchronized(autoFrameLock) {
+            usingOpticalTeleMode = false
+            currentAutoZoom = maxOf(currentAutoZoom, 1f)
         }
         _trackedSubject.value = TrackedSubject(
             normX = vx,
@@ -1577,6 +2198,7 @@ class GpsCameraController(
     }
 
     fun clearTracking() {
+        val hadCropOrAutoZoom: Boolean
         synchronized(trackLock) {
             pendingTrackView = null
             trackerInitialized = false
@@ -1584,8 +2206,26 @@ class GpsCameraController(
             trackVelY = 0f
             trackLostFrames = 0
         }
+        synchronized(autoFrameLock) {
+            hadCropOrAutoZoom = currentCropRect != null || currentAutoZoom > 1.05f || usingOpticalTeleMode
+            currentCropRect = null
+            cropCenterX = 0.5f
+            cropCenterY = 0.5f
+            currentAutoZoom = 1f
+            usingOpticalTeleMode = false
+        }
         _trackedSubject.value = null
+        _autoFrameStatus.value = null
         runCatching { activeCamera?.cameraControl?.cancelFocusAndMetering() }
+        if (hadCropOrAutoZoom && activeCamera != null) {
+            mainExecutor.execute {
+                if (!manualLensZoomActive && abs(_zoomRatio.value - 1f) > 0.08f) {
+                    runCatching { activeCamera?.cameraControl?.setZoomRatio(1f) }
+                    _zoomRatio.value = 1f
+                }
+                pushCamera2Options(cropRect = null, effectiveZoom = _zoomRatio.value)
+            }
+        }
     }
 
     fun focusAt(x: Float, y: Float, lockTracking: Boolean = false) {
@@ -2147,6 +2787,11 @@ class GpsCameraController(
         hwFaceDetectMode = chosenFaceMode
         hwFaceDetectSupported = chosenFaceMode != CaptureRequest.STATISTICS_FACE_DETECT_MODE_OFF
 
+        val edgeModes = c2Info.getCameraCharacteristic(CameraCharacteristics.EDGE_AVAILABLE_EDGE_MODES)
+        val nrModes = c2Info.getCameraCharacteristic(CameraCharacteristics.NOISE_REDUCTION_AVAILABLE_NOISE_REDUCTION_MODES)
+        hwEdgeHqSupported = edgeModes?.contains(CaptureRequest.EDGE_MODE_HIGH_QUALITY) == true
+        hwNrHqSupported = nrModes?.contains(CaptureRequest.NOISE_REDUCTION_MODE_HIGH_QUALITY) == true
+
         val supportedQualities = QualitySelector.getSupportedQualities(info)
         val recorderSizes = runCatching { streamMap?.getOutputSizes(MediaRecorder::class.java) }.getOrNull().orEmpty()
         val surfaceSizes = runCatching { streamMap?.getOutputSizes(SurfaceTexture::class.java) }.getOrNull().orEmpty()
@@ -2202,7 +2847,7 @@ class GpsCameraController(
             return if (minNs in 1L until Long.MAX_VALUE) (1_000_000_000.0 / minNs).toInt() else 0
         }
 
-        // Strict per-resolution FPS table — NEVER leaks 1080p high-speed slow-mo 120fps onto 4K!
+        // Strict FPS policy: 60fps ONLY on 1080p & 720p; 4K & 8K strictly capped at <= 30fps to prevent lag!
         val fpsByRes = mutableMapOf<VideoResolution, List<TargetFps>>()
         val rangesByRes = mutableMapOf<VideoResolution, Map<TargetFps, Range<Int>>>()
 
@@ -2216,48 +2861,68 @@ class GpsCameraController(
             val hwMaxFps = hwMaxFpsFor(matchingSizes)
             val encMaxFps = encoderMaxFpsFor(res)
             val resRanges = mutableMapOf<TargetFps, Range<Int>>()
+            val isSmoothFhdOrHd = res == VideoResolution.FHD_1080P || res == VideoResolution.HD_720P
 
             val resFps = buildList {
                 for (target in TargetFps.entries) {
+                    // Never allow 60fps or 120fps on 4K/8K
+                    if (!isSmoothFhdOrHd && (target == TargetFps.FPS_60 || target == TargetFps.FPS_120)) {
+                        continue
+                    }
+
                     val fixed = normalRanges.firstOrNull { it.lower == target.fps && it.upper == target.fps }
                     val covering = normalRanges
                         .filter { it.upper >= target.fps && it.lower <= target.fps }
                         .maxByOrNull { it.lower }
-                    val chosen = fixed ?: covering ?: continue
+                    val chosen = fixed ?: covering
 
-                    val allowed = when (target) {
+                    when (target) {
                         TargetFps.FPS_120 -> {
-                            // Require explicit hardware + AE confirmation (never advertise fake 4K 120fps)
-                            res != VideoResolution.UHD_8K &&
+                            // Require explicit hardware + AE confirmation for 120fps
+                            if (chosen != null &&
                                 chosen.upper >= 115 &&
                                 hwMaxFps >= 115 &&
                                 (encMaxFps == 0 || encMaxFps >= 115)
+                            ) {
+                                resRanges[target] = chosen
+                                add(target)
+                            }
                         }
                         TargetFps.FPS_60 -> {
-                            chosen.upper >= 58 &&
-                                (if (res == VideoResolution.UHD_8K) hwMaxFps >= 58 else (hwMaxFps == 0 || hwMaxFps >= 58))
+                            // Always expose 60fps on 1080p and 720p; safely map AE range if OEM omits 60
+                            val safeAeRange = chosen
+                                ?: normalRanges.filter { it.upper >= 58 }.maxByOrNull { it.upper }
+                                ?: normalRanges.maxByOrNull { it.upper }
+                            if (safeAeRange != null) {
+                                resRanges[target] = safeAeRange
+                            }
+                            add(target)
                         }
                         else -> {
-                            chosen.upper >= target.fps - 1 && (hwMaxFps == 0 || hwMaxFps >= target.fps - 2)
+                            if (chosen != null && chosen.upper >= target.fps - 1 && (hwMaxFps == 0 || hwMaxFps >= target.fps - 2)) {
+                                resRanges[target] = chosen
+                                add(target)
+                            }
                         }
-                    }
-
-                    if (allowed) {
-                        resRanges[target] = chosen
-                        add(target)
                     }
                 }
             }.ifEmpty {
-                // Safe fallback to 30fps using best available AE range
-                normalRanges.firstOrNull { it.upper >= 29 }?.let { resRanges[TargetFps.FPS_30] = it }
-                listOf(TargetFps.FPS_30)
+                // Safe fallback to 30fps (plus 60fps on 1080p/720p)
+                val best30 = normalRanges.firstOrNull { it.upper >= 29 } ?: normalRanges.maxByOrNull { it.upper }
+                if (best30 != null) resRanges[TargetFps.FPS_30] = best30
+                if (isSmoothFhdOrHd) {
+                    if (best30 != null) resRanges[TargetFps.FPS_60] = best30
+                    listOf(TargetFps.FPS_30, TargetFps.FPS_60)
+                } else {
+                    listOf(TargetFps.FPS_30)
+                }
             }
 
             fpsByRes[res] = resFps
             rangesByRes[res] = resRanges
         }
 
-        val defaultRes = resolutions.first()
+        val defaultRes = if (VideoResolution.FHD_1080P in resolutions) VideoResolution.FHD_1080P else resolutions.first()
         val defaultFpsList = fpsByRes[defaultRes] ?: listOf(TargetFps.FPS_30)
         val defaultExactRanges = rangesByRes[defaultRes] ?: emptyMap()
 
@@ -2279,13 +2944,23 @@ class GpsCameraController(
             "${res.shortLabel}: ${fpsText}fps"
         }
         val summary = buildString {
-            append("$sideLabel Cam ID: $camId\n")
+            append("$sideLabel Cam ID: $camId")
+            primaryLogicalBackId?.let { if (lensFacing == CameraSelector.LENS_FACING_BACK) append(" (Multi-cam ID: $it)") }
+            append("\n")
             append("Max Sensor Photo: $maxPhotoLabel\n")
             append("Video: $perResSummary\n")
             append("OIS: ${if (supportsOis) "Yes" else "No"}  •  EIS: ${if (supportsEis) "Yes" else "No"}  •  HW Face: ${if (hwFaceDetectSupported) "Yes" else "SW"}\n")
+            append("Optical Tele: ${if (hasOpticalTele) "${formatZoomLabel(activeTeleRatio)}" else "Digital"}  •  Sharpness ISP: ${if (hwEdgeHqSupported) "HQ" else "Std"}\n")
             append(String.format(Locale.US, "Zoom: %.1f× – %.1f×\n", minZ, maxZ))
             if (backLenses.isNotEmpty()) {
-                append("Lenses: ${backLenses.joinToString(", ") { "${it.label}(id:${it.cameraId}${if (it.isLogicalZoom) ",zoom" else ""})" }}")
+                append("Lenses: ${backLenses.joinToString(", ") { lens ->
+                    val modeTag = when {
+                        lens.isPhysicalSubId -> ",sub:${lens.physicalSubId}"
+                        lens.isLogicalZoom -> ",zoom"
+                        else -> ",phy"
+                    }
+                    "${lens.label}(id:${lens.cameraId}$modeTag)"
+                }}")
             }
         }
 
