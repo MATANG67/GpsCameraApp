@@ -118,6 +118,7 @@ private val VintageCrimson = Color(0xFFD94A38)
 @Composable
 fun CameraScreen(
     hasAudioPermission: Boolean,
+    hasLocationPermission: Boolean = true,
     prefs: OverlayPrefs,
     locationRepository: GpsLocationRepository,
     cameraController: GpsCameraController
@@ -191,6 +192,12 @@ fun CameraScreen(
         onDispose {
             locationRepository.stop()
             shutterSoundPlayer.release()
+        }
+    }
+
+    LaunchedEffect(hasLocationPermission) {
+        if (hasLocationPermission) {
+            locationRepository.start()
         }
     }
 
@@ -277,9 +284,10 @@ fun CameraScreen(
         )
     }
 
-    // Per-resolution FPS clamping — ensures 4K 120fps is never stuck/shown if unsupported!
+    // Per-resolution FPS clamping — waits for real hardware query so 4K60 is NEVER downgraded to 1080p30 on launch!
     val currentResFpsList = capabilities.fpsFor(selectedResolution)
-    LaunchedEffect(capabilities.supportedResolutions, capabilities.supportedFpsByResolution, selectedResolution) {
+    LaunchedEffect(capabilities.isInitialized, capabilities.supportedResolutions, capabilities.supportedFpsByResolution, selectedResolution) {
+        if (!capabilities.isInitialized) return@LaunchedEffect
         if (capabilities.supportedResolutions.isNotEmpty() && selectedResolution !in capabilities.supportedResolutions) {
             selectedResolution = capabilities.supportedResolutions.first()
         }
@@ -672,8 +680,12 @@ fun CameraScreen(
                     label = "${selectedFps.label} FPS",
                     highlighted = selectedFps == TargetFps.FPS_60 || selectedFps == TargetFps.FPS_120
                 ) {
-                    val idx = fpsList.indexOf(selectedFps).coerceAtLeast(0)
-                    selectedFps = fpsList[(idx + 1) % fpsList.size]
+                    if (fpsList.size <= 1) {
+                        cameraController.showStatus("Only ${selectedFps.label} FPS supported at ${selectedResolution.shortLabel}")
+                    } else {
+                        val idx = fpsList.indexOf(selectedFps).coerceAtLeast(0)
+                        selectedFps = fpsList[(idx + 1) % fpsList.size]
+                    }
                 }
 
                 TopGlassChip(
@@ -684,6 +696,19 @@ fun CameraScreen(
                     val next = all[(all.indexOf(selectedAspectRatio) + 1) % all.size]
                     selectedAspectRatio = next
                     prefs.setAspectRatio(next)
+                }
+
+                TopGlassChip(
+                    label = if (selectedTimer == com.me.gpscam.model.TimerOption.OFF) "TIMER" else selectedTimer.label,
+                    highlighted = selectedTimer != com.me.gpscam.model.TimerOption.OFF
+                ) {
+                    val all = com.me.gpscam.model.TimerOption.entries
+                    val next = all[(all.indexOf(selectedTimer) + 1) % all.size]
+                    selectedTimer = next
+                    prefs.setTimerOption(next)
+                    cameraController.showStatus(
+                        if (next == com.me.gpscam.model.TimerOption.OFF) "Timer OFF" else "Timer ${next.label}"
+                    )
                 }
 
                 TopGlassChip(
@@ -874,10 +899,15 @@ fun CameraScreen(
                             change.consume()
                             val dx = if (previewSize.width > 0) dragAmount.x / previewSize.width else 0f
                             val dy = if (previewSize.height > 0) dragAmount.y / previewSize.height else 0f
+                            val (minX, maxX) = when (overlayConfig.position) {
+                                OverlayPosition.TOP_LEFT, OverlayPosition.BOTTOM_LEFT -> 0f to 0.42f
+                                OverlayPosition.TOP_RIGHT, OverlayPosition.BOTTOM_RIGHT -> -0.42f to 0f
+                                OverlayPosition.TOP_CENTER, OverlayPosition.BOTTOM_CENTER -> -0.28f to 0.28f
+                            }
                             updateOverlay(
                                 overlayConfig.copy(
-                                    offsetXFraction = (overlayConfig.offsetXFraction + dx).coerceIn(-0.45f, 0.45f),
-                                    offsetYFraction = (overlayConfig.offsetYFraction + dy).coerceIn(-0.55f, 0.35f)
+                                    offsetXFraction = (overlayConfig.offsetXFraction + dx).coerceIn(minX, maxX),
+                                    offsetYFraction = (overlayConfig.offsetYFraction + dy).coerceIn(-0.45f, 0.30f)
                                 )
                             )
                         }
@@ -1096,12 +1126,12 @@ fun CameraScreen(
                 ) {
                     IconButton(
                         onClick = {
-                            val intent = if (lastCapturedUri != null) {
+                            val uri = lastCapturedUri
+                            val intent = if (uri != null) {
+                                val mime = context.contentResolver.getType(uri)
+                                    ?: if (uri.toString().contains("video")) "video/*" else "image/*"
                                 Intent(Intent.ACTION_VIEW).apply {
-                                    setDataAndType(
-                                        lastCapturedUri,
-                                        if (captureMode == CaptureMode.VIDEO) "video/*" else "image/*"
-                                    )
+                                    setDataAndType(uri, mime)
                                     addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                                 }
                             } else {
@@ -1244,6 +1274,7 @@ fun CameraScreen(
             recordAudio = recordAudio,
             showGrid = showGrid,
             selectedAspectRatio = selectedAspectRatio,
+            selectedTimer = selectedTimer,
             autoTrackingEnabled = autoTrackingEnabled,
             selfieHelperEnabled = selfieHelperEnabled,
             showHistogram = proSettings.showHistogram,
@@ -1259,6 +1290,10 @@ fun CameraScreen(
             onSelectAspectRatio = {
                 selectedAspectRatio = it
                 prefs.setAspectRatio(it)
+            },
+            onSelectTimer = {
+                selectedTimer = it
+                prefs.setTimerOption(it)
             },
             onToggleAutoTracking = {
                 autoTrackingEnabled = it

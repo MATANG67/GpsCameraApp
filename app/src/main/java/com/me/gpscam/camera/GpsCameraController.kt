@@ -316,6 +316,23 @@ class GpsCameraController(
         }
     }
 
+    @Volatile
+    private var bindGeneration: Long = 0L
+
+    @Volatile
+    private var isCapturingPhoto: Boolean = false
+
+    private var nightBurstRunnable: Runnable? = null
+
+    fun showStatus(message: String) {
+        _statusMessage.value = message
+    }
+
+    private fun cancelPendingNightBurst() {
+        nightBurstRunnable?.let { mainHandler.removeCallbacks(it) }
+        nightBurstRunnable = null
+    }
+
     fun bind(
         lifecycleOwner: LifecycleOwner,
         previewView: PreviewView,
@@ -331,20 +348,27 @@ class GpsCameraController(
         flashOption: FlashOption,
         proSettings: ProSettings
     ) {
+        val gen = ++bindGeneration
         val lensChanged = lensFacing != activeLensFacing
+        val previewChanged = previewView !== currentPreviewView
         currentPreviewView = previewView
         activeLensFacing = lensFacing
         activeCaptureMode = mode
         autoTrackingActiveFlag = autoTrackingEnabled
 
-        if (lensChanged || !autoTrackingEnabled) {
+        cancelPendingNightBurst()
+        isCapturingPhoto = false
+
+        if (lensChanged || previewChanged || !autoTrackingEnabled) {
             clearTracking()
         }
         applyDefaultAutoScaleForMode(lensFacing, mode)
 
         val providerFuture = ProcessCameraProvider.getInstance(context)
         providerFuture.addListener({
+            if (gen != bindGeneration) return@addListener
             val provider = providerFuture.get()
+            if (gen != bindGeneration) return@addListener
             val backLenses = discoverBackLenses(provider)
 
             // In Group mode, auto-prefer Ultra-Wide lens if no specific lens was forced
@@ -1437,7 +1461,11 @@ class GpsCameraController(
             }
 
             if (pro.autoFocus) {
-                optionsBuilder.setCaptureRequestOption(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE)
+                optionsBuilder.setCaptureRequestOption(
+                    CaptureRequest.CONTROL_AF_MODE,
+                    if (mode == CaptureMode.VIDEO || autoTrackingActiveFlag) CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_VIDEO
+                    else CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE
+                )
             } else {
                 optionsBuilder
                     .setCaptureRequestOption(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_OFF)
@@ -1530,10 +1558,15 @@ class GpsCameraController(
         onSaved: (Uri) -> Unit = {},
         onError: (String) -> Unit = {}
     ) {
+        if (isCapturingPhoto) {
+            _statusMessage.value = "Capturing…"
+            return
+        }
         val capture = imageCapture ?: run {
             onError("Camera not ready")
             return
         }
+        isCapturingPhoto = true
 
         if (mode == CaptureMode.NIGHT) {
             captureNightBurst(capture, config, location, aspectRatio, filter, onShutterTriggered, onSaved, onError)
@@ -1587,11 +1620,14 @@ class GpsCameraController(
                             }
                         } catch (e: Exception) {
                             mainExecutor.execute { onError("Capture failed: ${e.message}") }
+                        } finally {
+                            isCapturingPhoto = false
                         }
                     }
                 }
 
                 override fun onError(exception: ImageCaptureException) {
+                    isCapturingPhoto = false
                     mainExecutor.execute { onError("Capture error: ${exception.message}") }
                 }
             }
@@ -1616,12 +1652,18 @@ class GpsCameraController(
     ) {
         val caps = _capabilities.value
         val camera = activeCamera
+        val startGen = bindGeneration
         val evOffsets = listOf(0, 1, 2, 3).map { it.coerceIn(caps.evRange.first, caps.evRange.last) }
         val frames = mutableListOf<Pair<ByteArray, Int>>()
 
         onShutterTriggered()
 
         fun snapNext(index: Int) {
+            if (startGen != bindGeneration) {
+                camera?.let { runCatching { it.cameraControl.setExposureCompensationIndex(0) } }
+                isCapturingPhoto = false
+                return
+            }
             if (index >= evOffsets.size) {
                 // Restore neutral EV and merge burst on IO thread
                 camera?.let {
@@ -1658,6 +1700,8 @@ class GpsCameraController(
                         }
                     } catch (e: Exception) {
                         mainExecutor.execute { onError("Night failed: ${e.message}") }
+                    } finally {
+                        isCapturingPhoto = false
                     }
                 }
                 return
@@ -1669,7 +1713,13 @@ class GpsCameraController(
             }
 
             // Small settle delay so bracketed exposure actually takes effect
-            mainHandler.postDelayed({
+            val runnable = Runnable {
+                nightBurstRunnable = null
+                if (startGen != bindGeneration) {
+                    camera?.let { runCatching { it.cameraControl.setExposureCompensationIndex(0) } }
+                    isCapturingPhoto = false
+                    return@Runnable
+                }
                 capture.takePicture(
                     captureExecutor,
                     object : ImageCapture.OnImageCapturedCallback() {
@@ -1685,12 +1735,17 @@ class GpsCameraController(
                             if (frames.isNotEmpty()) {
                                 mainExecutor.execute { snapNext(evOffsets.size) }
                             } else {
+                                camera?.let { runCatching { it.cameraControl.setExposureCompensationIndex(0) } }
+                                isCapturingPhoto = false
                                 mainExecutor.execute { onError("Night error: ${exception.message}") }
                             }
                         }
                     }
                 )
-            }, if (index == 0) 60L else 190L)
+            }
+            cancelPendingNightBurst()
+            nightBurstRunnable = runnable
+            mainHandler.postDelayed(runnable, if (index == 0) 60L else 190L)
         }
 
         snapNext(0)
@@ -1707,16 +1762,26 @@ class GpsCameraController(
         if (bitmaps.isEmpty()) return null
         if (bitmaps.size == 1) return bitmaps.first()
 
-        val w = bitmaps.first().width
-        val h = bitmaps.first().height
+        val first = bitmaps.first()
+        val w = first.width
+        val h = first.height
         val count = w * h
         val rSum = IntArray(count)
         val gSum = IntArray(count)
         val bSum = IntArray(count)
         val rowBuf = IntArray(count)
 
-        val validBitmaps = bitmaps.filter { it.width == w && it.height == h }
+        val validBitmaps = mutableListOf<Bitmap>()
+        for (bmp in bitmaps) {
+            if (bmp.width == w && bmp.height == h) {
+                validBitmaps.add(bmp)
+            } else {
+                bmp.recycle()
+            }
+        }
         val n = validBitmaps.size
+        if (n <= 1) return first
+
         validBitmaps.forEach { bmp ->
             bmp.getPixels(rowBuf, 0, w, 0, 0, w, h)
             for (i in 0 until count) {
@@ -1725,7 +1790,7 @@ class GpsCameraController(
                 gSum[i] += (p shr 8) and 0xFF
                 bSum[i] += p and 0xFF
             }
-            if (bmp !== bitmaps.first()) bmp.recycle()
+            if (bmp !== first) bmp.recycle()
         }
 
         // Average all frames pixel-by-pixel to cancel sensor grain and accumulate light
@@ -1736,9 +1801,8 @@ class GpsCameraController(
             rowBuf[i] = (0xFF shl 24) or (r shl 16) or (g shl 8) or b
         }
 
-        val out = bitmaps.first()
-        out.setPixels(rowBuf, 0, w, 0, 0, w, h)
-        return out
+        first.setPixels(rowBuf, 0, w, 0, 0, w, h)
+        return first
     }
 
     private fun applyNightToneLift(bitmap: Bitmap) {
@@ -1769,9 +1833,8 @@ class GpsCameraController(
         if (bw <= 0f || bh <= 0f) return bitmap
 
         val target = aspect.ratioW / aspect.ratioH
-        // Match orientation of portrait/landscape frame except explicit 16:9 / 9:16
         val effectiveTarget = when (aspect) {
-            AspectRatioOption.RATIO_16_9 -> if (bh > bw && target > 1f) target else target
+            AspectRatioOption.RATIO_16_9 -> 16f / 9f
             AspectRatioOption.RATIO_9_16 -> 9f / 16f
             AspectRatioOption.RATIO_1_1 -> 1f
             else -> if (bh > bw) aspect.ratioH / aspect.ratioW else target
@@ -1952,8 +2015,19 @@ class GpsCameraController(
         val resolver = context.contentResolver
         val uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values) ?: return null
 
-        resolver.openOutputStream(uri)?.use { out ->
-            bitmap.compress(Bitmap.CompressFormat.JPEG, jpegQuality, out)
+        val wroteOk = try {
+            val out = resolver.openOutputStream(uri)
+            if (out == null) {
+                false
+            } else {
+                out.use { bitmap.compress(Bitmap.CompressFormat.JPEG, jpegQuality, it) }
+            }
+        } catch (_: Exception) {
+            false
+        }
+        if (!wroteOk) {
+            runCatching { resolver.delete(uri, null, null) }
+            return null
         }
 
         runCatching {
@@ -2160,6 +2234,7 @@ class GpsCameraController(
         }
 
         return CameraCapabilities(
+            isInitialized = true,
             supportedResolutions = resolutions,
             supportedFps = defaultFpsList,
             exactFpsRanges = defaultExactRanges,
@@ -2192,7 +2267,10 @@ class GpsCameraController(
         SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
 
     fun release() {
+        bindGeneration++
         stopTimer()
+        cancelPendingNightBurst()
+        isCapturingPhoto = false
         activeRecording?.stop()
         overlayEffect?.close()
         clearCardCache()

@@ -30,7 +30,7 @@ fun HistogramView(
             .height(50.dp)
             .liquidGlass(
                 shape = RoundedCornerShape(12.dp),
-                tintColor = Color(0xFF0A0D14),
+                tintColor = Color(0xFF14100D),
                 tintAlpha = 0.45f,
                 sheenAlpha = 0.14f,
                 borderAlpha = 0.34f

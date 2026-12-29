@@ -53,6 +53,18 @@ class MainActivity : ComponentActivity() {
             com.me.gpscam.overlay.GpsCardRenderer.vibesTypeface =
                 androidx.core.content.res.ResourcesCompat.getFont(this, R.font.vibes)
         }
+        runCatching {
+            com.me.gpscam.overlay.GpsCardRenderer.striperTypeface =
+                androidx.core.content.res.ResourcesCompat.getFont(this, R.font.striper)
+        }
+        runCatching {
+            com.me.gpscam.overlay.GpsCardRenderer.verminVibesTypeface =
+                androidx.core.content.res.ResourcesCompat.getFont(this, R.font.vermin_vibes)
+        }
+        runCatching {
+            com.me.gpscam.overlay.GpsCardRenderer.harryPTypeface =
+                androidx.core.content.res.ResourcesCompat.getFont(this, R.font.harry_p)
+        }
 
         setContent {
             GpsCamTheme {
@@ -76,7 +88,8 @@ class MainActivity : ComponentActivity() {
                         hasPermission(Manifest.permission.CAMERA)
                     locationGranted = results[Manifest.permission.ACCESS_FINE_LOCATION] == true ||
                         results[Manifest.permission.ACCESS_COARSE_LOCATION] == true ||
-                        hasPermission(Manifest.permission.ACCESS_FINE_LOCATION)
+                        hasPermission(Manifest.permission.ACCESS_FINE_LOCATION) ||
+                        hasPermission(Manifest.permission.ACCESS_COARSE_LOCATION)
                     audioGranted = results[Manifest.permission.RECORD_AUDIO] == true ||
                         hasPermission(Manifest.permission.RECORD_AUDIO)
                 }
@@ -103,6 +116,7 @@ class MainActivity : ComponentActivity() {
                 if (cameraGranted) {
                     CameraScreen(
                         hasAudioPermission = audioGranted,
+                        hasLocationPermission = locationGranted,
                         prefs = prefs,
                         locationRepository = locationRepository,
                         cameraController = cameraController
@@ -111,14 +125,14 @@ class MainActivity : ComponentActivity() {
                     Column(
                         modifier = Modifier
                             .fillMaxSize()
-                            .background(Color.Black)
+                            .background(Color(0xFF0E0B09))
                             .padding(28.dp),
                         verticalArrangement = Arrangement.Center,
                         horizontalAlignment = Alignment.CenterHorizontally
                     ) {
                         Text(
-                            text = "GPS Cam needs Camera & Location access",
-                            color = Color.White,
+                            text = "GPYES CAMRA needs Camera & Location access",
+                            color = Color(0xFFE6C068),
                             fontSize = 20.sp,
                             fontWeight = FontWeight.Bold,
                             textAlign = TextAlign.Center
@@ -126,7 +140,7 @@ class MainActivity : ComponentActivity() {
                         Spacer(Modifier.height(10.dp))
                         Text(
                             text = "Grant Camera, Microphone, and GPS permissions to capture 4K 60fps photos & videos with live location tags.",
-                            color = Color.White.copy(alpha = 0.72f),
+                            color = Color(0xFFF5ECE0).copy(alpha = 0.78f),
                             fontSize = 14.sp,
                             textAlign = TextAlign.Center
                         )
@@ -134,8 +148,8 @@ class MainActivity : ComponentActivity() {
                         Button(
                             onClick = requestAll,
                             colors = ButtonDefaults.buttonColors(
-                                containerColor = Color(0xFFFFD60A),
-                                contentColor = Color.Black
+                                containerColor = Color(0xFFE6C068),
+                                contentColor = Color(0xFF1A1511)
                             )
                         ) {
                             Text("Allow Permissions", fontWeight = FontWeight.Bold)

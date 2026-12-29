@@ -52,31 +52,37 @@ class ShutterSoundPlayer(context: Context? = null) {
         }
     }
 
+    @Volatile
+    private var released = false
+
     fun play(sound: ShutterSound) {
-        if (sound == ShutterSound.SILENT) return
-        executor.execute {
-            runCatching {
-                when (sound) {
-                    ShutterSound.SILENT -> Unit
-                    ShutterSound.CLASSIC_DSLR -> {
-                        if (mediaSound != null) mediaSound.play(MediaActionSound.SHUTTER_CLICK)
-                        else playPcm(buildCrispClick())
-                    }
-                    ShutterSound.CRISP_CLICK -> playPcm(buildCrispClick())
-                    ShutterSound.RETRO_FILM -> playPcm(buildRetroFilm())
-                    ShutterSound.SOFT_GLASS -> playPcm(buildSoftGlass())
-                    ShutterSound.PRO_BURST -> playPcm(buildProBurst())
-                    ShutterSound.PHOTO_SAVE -> {
-                        playPcm(buildCrispClick())
-                        speak("Photo save!", rate = 1.08f, pitch = 1.05f)
-                    }
-                    ShutterSound.AATAKMATIK -> {
-                        playPcm(buildCrispClick())
-                        speak("Aatakmatik!", rate = 1.05f, pitch = 1.15f)
-                    }
-                    ShutterSound.CAMRAAAAAAAA -> {
-                        playPcm(buildCrispClick())
-                        speak("Camraaaaaaaa!", rate = 0.85f, pitch = 1.18f)
+        if (sound == ShutterSound.SILENT || released || executor.isShutdown) return
+        runCatching {
+            executor.execute {
+                if (released) return@execute
+                runCatching {
+                    when (sound) {
+                        ShutterSound.SILENT -> Unit
+                        ShutterSound.CLASSIC_DSLR -> {
+                            if (mediaSound != null) mediaSound.play(MediaActionSound.SHUTTER_CLICK)
+                            else playPcm(buildCrispClick())
+                        }
+                        ShutterSound.CRISP_CLICK -> playPcm(buildCrispClick())
+                        ShutterSound.RETRO_FILM -> playPcm(buildRetroFilm())
+                        ShutterSound.SOFT_GLASS -> playPcm(buildSoftGlass())
+                        ShutterSound.PRO_BURST -> playPcm(buildProBurst())
+                        ShutterSound.PHOTO_SAVE -> {
+                            playPcm(buildCrispClick())
+                            speak("Photo save!", rate = 1.08f, pitch = 1.05f)
+                        }
+                        ShutterSound.AATAKMATIK -> {
+                            playPcm(buildCrispClick())
+                            speak("Aatakmatik!", rate = 1.05f, pitch = 1.15f)
+                        }
+                        ShutterSound.CAMRAAAAAAAA -> {
+                            playPcm(buildCrispClick())
+                            speak("Camraaaaaaaa!", rate = 0.85f, pitch = 1.18f)
+                        }
                     }
                 }
             }
@@ -85,13 +91,15 @@ class ShutterSoundPlayer(context: Context? = null) {
 
     private fun speak(text: String, rate: Float, pitch: Float) {
         val engine = tts ?: return
-        if (!ttsReady) return
+        if (!ttsReady || released) return
         engine.setSpeechRate(rate)
         engine.setPitch(pitch)
         engine.speak(text, TextToSpeech.QUEUE_FLUSH, null, "shutter_voice")
     }
 
     fun release() {
+        if (released) return
+        released = true
         runCatching { mediaSound?.release() }
         runCatching { tts?.stop(); tts?.shutdown() }
         executor.shutdown()
@@ -117,12 +125,16 @@ class ShutterSoundPlayer(context: Context? = null) {
             .setBufferSizeInBytes(samples.size * 2)
             .build()
 
-        track.write(samples, 0, samples.size)
-        track.play()
-        val durationMs = (samples.size * 1000L / sampleRate) + 40L
-        Thread.sleep(durationMs)
-        track.stop()
-        track.release()
+        try {
+            if (track.state != AudioTrack.STATE_INITIALIZED) return
+            track.write(samples, 0, samples.size)
+            track.play()
+            val durationMs = (samples.size * 1000L / sampleRate) + 40L
+            Thread.sleep(durationMs)
+            runCatching { track.stop() }
+        } finally {
+            runCatching { track.release() }
+        }
     }
 
     private fun buildCrispClick(): ShortArray {

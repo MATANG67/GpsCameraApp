@@ -29,7 +29,10 @@ enum class OverlayFontFamily(val label: String) {
     SERIF("Serif"),
     MONO("Mono"),
     CURSIVE("Cursive"),
-    CONDENSED("Condensed")
+    CONDENSED("Condensed"),
+    STRIPER("Striper"),
+    VERMIN_VIBES("Vermin Vibes"),
+    HARRY_P("Harry P")
 }
 
 enum class OverlayTextAlign(val label: String) {

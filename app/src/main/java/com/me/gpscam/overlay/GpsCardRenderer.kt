@@ -29,6 +29,15 @@ object GpsCardRenderer {
     @Volatile
     var vibesTypeface: Typeface? = null
 
+    @Volatile
+    var striperTypeface: Typeface? = null
+
+    @Volatile
+    var verminVibesTypeface: Typeface? = null
+
+    @Volatile
+    var harryPTypeface: Typeface? = null
+
     data class RenderedCard(
         val bitmap: Bitmap,
         val drawLeft: Float,
@@ -62,22 +71,26 @@ object GpsCardRenderer {
     ): RenderedCard? {
         if (!config.visible || frameWidth <= 0 || frameHeight <= 0) return null
         val layout = measureCardLayout(frameWidth, frameHeight, config, location, timestampMillis) ?: return null
-        val haloPad = (6f * layout.scale).roundToInt().coerceAtLeast(4)
-        val bmpW = (layout.boxWidth.roundToInt() + haloPad * 2).coerceIn(1, frameWidth)
-        val bmpH = (layout.boxHeight.roundToInt() + haloPad * 2).coerceIn(1, frameHeight)
+        val desiredPad = (6f * layout.scale).roundToInt().coerceAtLeast(4)
+        val maxPadX = ((frameWidth - layout.boxWidth.roundToInt()) / 2).coerceAtLeast(0)
+        val maxPadY = ((frameHeight - layout.boxHeight.roundToInt()) / 2).coerceAtLeast(0)
+        val haloPadX = desiredPad.coerceAtMost(maxPadX)
+        val haloPadY = desiredPad.coerceAtMost(maxPadY)
+        val bmpW = (layout.boxWidth.roundToInt() + haloPadX * 2).coerceIn(1, frameWidth)
+        val bmpH = (layout.boxHeight.roundToInt() + haloPadY * 2).coerceIn(1, frameHeight)
         val bmp = Bitmap.createBitmap(bmpW, bmpH, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bmp)
         drawPreparedCard(
             canvas = canvas,
             layout = layout,
             config = config,
-            originX = haloPad.toFloat(),
-            originY = haloPad.toFloat()
+            originX = haloPadX.toFloat(),
+            originY = haloPadY.toFloat()
         )
         return RenderedCard(
             bitmap = bmp,
-            drawLeft = layout.left - haloPad,
-            drawTop = layout.top - haloPad
+            drawLeft = (layout.left - haloPadX).coerceAtLeast(0f),
+            drawTop = (layout.top - haloPadY).coerceAtLeast(0f)
         )
     }
 
@@ -131,6 +144,12 @@ object GpsCardRenderer {
                 Typeface.create("cursive", weightStyle)
             com.me.gpscam.model.OverlayFontFamily.CONDENSED ->
                 Typeface.create("sans-serif-condensed", weightStyle)
+            com.me.gpscam.model.OverlayFontFamily.STRIPER ->
+                striperTypeface ?: Typeface.create(Typeface.SANS_SERIF, weightStyle)
+            com.me.gpscam.model.OverlayFontFamily.VERMIN_VIBES ->
+                verminVibesTypeface ?: Typeface.create(Typeface.SANS_SERIF, weightStyle)
+            com.me.gpscam.model.OverlayFontFamily.HARRY_P ->
+                harryPTypeface ?: Typeface.create(Typeface.SERIF, weightStyle)
         }
         val bodyTypeface = baseFamily
         val headlineTypeface = Typeface.create(baseFamily, Typeface.BOLD)

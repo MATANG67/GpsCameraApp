@@ -70,8 +70,17 @@ class GpsLocationRepository(
 
     @SuppressLint("MissingPermission")
     fun start() {
+        val hasFine = androidx.core.content.ContextCompat.checkSelfPermission(
+            context, android.Manifest.permission.ACCESS_FINE_LOCATION
+        ) == android.content.pm.PackageManager.PERMISSION_GRANTED
+        val hasCoarse = androidx.core.content.ContextCompat.checkSelfPermission(
+            context, android.Manifest.permission.ACCESS_COARSE_LOCATION
+        ) == android.content.pm.PackageManager.PERMISSION_GRANTED
+        if (!hasFine && !hasCoarse) {
+            isRunning = false
+            return
+        }
         if (isRunning) return
-        isRunning = true
 
         val fusedStarted = fusedClient?.let { client ->
             runCatching {
@@ -87,27 +96,33 @@ class GpsLocationRepository(
             }.getOrDefault(false)
         } ?: false
 
-        if (!fusedStarted) {
+        val nativeStarted = if (!fusedStarted) {
             startNativeLocationManager()
-        }
+        } else false
+
+        isRunning = fusedStarted || nativeStarted
     }
 
     @SuppressLint("MissingPermission")
-    private fun startNativeLocationManager() {
-        val mgr = locationManager ?: return
-        usingNativeFallback = true
-        runCatching {
+    private fun startNativeLocationManager(): Boolean {
+        val mgr = locationManager ?: return false
+        return runCatching {
+            var any = false
             val lastGps = mgr.getLastKnownLocation(LocationManager.GPS_PROVIDER)
             val lastNet = mgr.getLastKnownLocation(LocationManager.NETWORK_PROVIDER)
             (lastGps ?: lastNet)?.let { handleLocation(it) }
 
             if (mgr.isProviderEnabled(LocationManager.GPS_PROVIDER)) {
                 mgr.requestLocationUpdates(LocationManager.GPS_PROVIDER, 1500L, 1f, nativeListener, Looper.getMainLooper())
+                any = true
             }
             if (mgr.isProviderEnabled(LocationManager.NETWORK_PROVIDER)) {
                 mgr.requestLocationUpdates(LocationManager.NETWORK_PROVIDER, 3000L, 5f, nativeListener, Looper.getMainLooper())
+                any = true
             }
-        }
+            usingNativeFallback = any
+            any
+        }.getOrDefault(false)
     }
 
     fun stop() {
@@ -120,10 +135,19 @@ class GpsLocationRepository(
         }
     }
 
+    @SuppressLint("MissingPermission")
     fun forceRefreshAddress() {
         val current = _locationFlow.value
-        val lat = current.latitude ?: return
-        val lon = current.longitude ?: return
+        val lat = current.latitude
+        val lon = current.longitude
+        if (lat == null || lon == null) {
+            start()
+            runCatching {
+                fusedClient?.getCurrentLocation(Priority.PRIORITY_HIGH_ACCURACY, null)
+                    ?.addOnSuccessListener { loc -> if (loc != null) handleLocation(loc) }
+            }
+            return
+        }
         lastGeocodeTimeMs = 0L
         scope.launch { reverseGeocode(lat, lon) }
     }
@@ -179,8 +203,9 @@ class GpsLocationRepository(
     private suspend fun fetchFromGoogleMaps(lat: Double, lon: Double, apiKey: String): GeocodeResult? =
         withContext(Dispatchers.IO) {
             runCatching {
+                val encodedKey = java.net.URLEncoder.encode(apiKey, "UTF-8")
                 val urlStr = "https://maps.googleapis.com/maps/api/geocode/json" +
-                    "?latlng=$lat,$lon&key=$apiKey&language=en"
+                    "?latlng=$lat,$lon&key=$encodedKey&language=en"
                 val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
                     requestMethod = "GET"
                     connectTimeout = 5000
@@ -250,14 +275,19 @@ class GpsLocationRepository(
             runCatching {
                 val geocoder = Geocoder(context, Locale.getDefault())
                 val addr = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                    var found: android.location.Address? = null
-                    val lock = Object()
-                    geocoder.getFromLocation(lat, lon, 1) { list ->
-                        found = list.firstOrNull()
-                        synchronized(lock) { lock.notifyAll() }
+                    kotlinx.coroutines.withTimeoutOrNull(3500L) {
+                        kotlinx.coroutines.suspendCancellableCoroutine<android.location.Address?> { cont ->
+                            geocoder.getFromLocation(lat, lon, 1, object : Geocoder.GeocodeListener {
+                                override fun onGeocode(addresses: MutableList<android.location.Address>) {
+                                    if (cont.isActive) cont.resumeWith(Result.success(addresses.firstOrNull()))
+                                }
+
+                                override fun onError(errorMessage: String?) {
+                                    if (cont.isActive) cont.resumeWith(Result.success(null))
+                                }
+                            })
+                        }
                     }
-                    synchronized(lock) { lock.wait(3500) }
-                    found
                 } else {
                     geocoder.getFromLocation(lat, lon, 1)?.firstOrNull()
                 } ?: return@runCatching null

@@ -171,7 +171,7 @@ fun OverlayEditorSheet(
                         modifier = Modifier
                             .weight(1f)
                             .clip(RoundedCornerShape(9.dp))
-                            .background(if (selected) Color(0xFFFFD60A) else Color.Transparent)
+                            .background(if (selected) Color(0xFFE6C068) else Color.Transparent)
                             .clickable { activeTab = idx }
                             .padding(vertical = 8.dp),
                         contentAlignment = Alignment.Center
@@ -393,7 +393,7 @@ private fun LayoutTab(config: OverlayConfig, onChange: (OverlayConfig) -> Unit) 
 
     if (config.offsetXFraction != 0f || config.offsetYFraction != 0f) {
         TextButton(onClick = { onChange(config.copy(offsetXFraction = 0f, offsetYFraction = 0f)) }) {
-            Text("Reset Drag Position", color = Color(0xFFFFD60A))
+            Text("Reset Drag Position", color = Color(0xFFE6C068))
         }
     }
 }
@@ -407,11 +407,11 @@ private fun ContentTab(config: OverlayConfig, onChange: (OverlayConfig) -> Unit)
         singleLine = true,
         label = { Text("Note text") },
         colors = OutlinedTextFieldDefaults.colors(
-            focusedBorderColor = Color(0xFFFFD60A),
+            focusedBorderColor = Color(0xFFE6C068),
             unfocusedBorderColor = Color.White.copy(alpha = 0.3f),
             focusedTextColor = Color.White,
             unfocusedTextColor = Color.White,
-            focusedLabelColor = Color(0xFFFFD60A)
+            focusedLabelColor = Color(0xFFE6C068)
         ),
         modifier = Modifier.fillMaxWidth()
     )
@@ -469,15 +469,15 @@ private fun SliderControl(
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
             Text(label, color = Color.White, fontSize = 13.sp)
-            Text(valueText, color = Color(0xFFFFD60A), fontSize = 12.sp, fontWeight = FontWeight.Bold)
+            Text(valueText, color = Color(0xFFE6C068), fontSize = 12.sp, fontWeight = FontWeight.Bold)
         }
         Slider(
             value = value.coerceIn(range.start, range.endInclusive),
             onValueChange = onChange,
             valueRange = range,
             colors = SliderDefaults.colors(
-                thumbColor = Color(0xFFFFD60A),
-                activeTrackColor = Color(0xFFFFD60A),
+                thumbColor = Color(0xFFE6C068),
+                activeTrackColor = Color(0xFFE6C068),
                 inactiveTrackColor = Color.White.copy(alpha = 0.2f)
             )
         )
@@ -500,7 +500,7 @@ private fun ToggleRow(label: String, checked: Boolean, onChange: (Boolean) -> Un
             onCheckedChange = onChange,
             colors = SwitchDefaults.colors(
                 checkedThumbColor = Color.Black,
-                checkedTrackColor = Color(0xFFFFD60A)
+                checkedTrackColor = Color(0xFFE6C068)
             )
         )
     }
@@ -543,7 +543,7 @@ private fun ColorPickerRow(
                         .background(Color(argb))
                         .border(
                             width = if (isSelected) 2.5.dp else 1.dp,
-                            color = if (isSelected) Color(0xFFFFD60A) else Color.White.copy(alpha = 0.35f),
+                            color = if (isSelected) Color(0xFFE6C068) else Color.White.copy(alpha = 0.35f),
                             shape = CircleShape
                         )
                         .clickable { onSelect(argb) }
@@ -564,7 +564,7 @@ private fun ColorPickerRow(
             singleLine = true,
             label = { Text("Custom Hex (e.g. #12161E)", fontSize = 11.sp) },
             colors = OutlinedTextFieldDefaults.colors(
-                focusedBorderColor = Color(0xFFFFD60A),
+                focusedBorderColor = Color(0xFFE6C068),
                 unfocusedBorderColor = Color.White.copy(alpha = 0.25f),
                 focusedTextColor = Color.White,
                 unfocusedTextColor = Color.White
@@ -593,7 +593,7 @@ private fun <T> ChipRow(
             Box(
                 modifier = Modifier
                     .clip(RoundedCornerShape(10.dp))
-                    .background(if (active) Color(0xFFFFD60A) else Color.White.copy(alpha = 0.1f))
+                    .background(if (active) Color(0xFFE6C068) else Color.White.copy(alpha = 0.1f))
                     .clickable { onSelect(item) }
                     .padding(horizontal = 12.dp, vertical = 7.dp)
             ) {

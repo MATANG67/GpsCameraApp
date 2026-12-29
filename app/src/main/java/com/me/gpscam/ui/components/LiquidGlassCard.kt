@@ -32,9 +32,22 @@ import com.me.gpscam.model.OverlayFontWeight
 import com.me.gpscam.model.OverlayTextAlign
 import com.me.gpscam.model.TextEffect
 
+private val VibesFontFamily by lazy {
+    androidx.compose.ui.text.font.FontFamily(androidx.compose.ui.text.font.Font(com.me.gpscam.R.font.vibes))
+}
+private val StriperFontFamily by lazy {
+    androidx.compose.ui.text.font.FontFamily(androidx.compose.ui.text.font.Font(com.me.gpscam.R.font.striper))
+}
+private val VerminVibesFontFamily by lazy {
+    androidx.compose.ui.text.font.FontFamily(androidx.compose.ui.text.font.Font(com.me.gpscam.R.font.vermin_vibes))
+}
+private val HarryPFontFamily by lazy {
+    androidx.compose.ui.text.font.FontFamily(androidx.compose.ui.text.font.Font(com.me.gpscam.R.font.harry_p))
+}
+
 /**
  * Apple-style Liquid Glass GPS tag card rendered in Jetpack Compose.
- * Supports optional Blur ON/OFF + Blur Strength on the glass layer ONLY,
+ * Supports frosted diffusion ON/OFF + Strength on the glass layer ONLY,
  * plus 8 crisp Text Effects rendered on razor-sharp foreground text.
  */
 @Composable
@@ -77,13 +90,14 @@ fun LiquidGlassCard(
 
     val fontFamily = when (config.fontFamily) {
         com.me.gpscam.model.OverlayFontFamily.SYSTEM -> androidx.compose.ui.text.font.FontFamily.SansSerif
-        com.me.gpscam.model.OverlayFontFamily.VIBES -> androidx.compose.ui.text.font.FontFamily(
-            androidx.compose.ui.text.font.Font(com.me.gpscam.R.font.vibes)
-        )
+        com.me.gpscam.model.OverlayFontFamily.VIBES -> VibesFontFamily
         com.me.gpscam.model.OverlayFontFamily.SERIF -> androidx.compose.ui.text.font.FontFamily.Serif
         com.me.gpscam.model.OverlayFontFamily.MONO -> androidx.compose.ui.text.font.FontFamily.Monospace
         com.me.gpscam.model.OverlayFontFamily.CURSIVE -> androidx.compose.ui.text.font.FontFamily.Cursive
         com.me.gpscam.model.OverlayFontFamily.CONDENSED -> androidx.compose.ui.text.font.FontFamily.SansSerif
+        com.me.gpscam.model.OverlayFontFamily.STRIPER -> StriperFontFamily
+        com.me.gpscam.model.OverlayFontFamily.VERMIN_VIBES -> VerminVibesFontFamily
+        com.me.gpscam.model.OverlayFontFamily.HARRY_P -> HarryPFontFamily
     }
 
     val effectShadow = when (config.textEffect) {

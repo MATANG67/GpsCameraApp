@@ -195,6 +195,7 @@ data class TrackedSubject(
 )
 
 data class CameraCapabilities(
+    val isInitialized: Boolean = false,
     val supportedResolutions: List<VideoResolution> = listOf(VideoResolution.FHD_1080P),
     val supportedFps: List<TargetFps> = listOf(TargetFps.FPS_30),
     val exactFpsRanges: Map<TargetFps, Range<Int>> = emptyMap(),

@@ -45,6 +45,7 @@ fun SettingsDialog(
     recordAudio: Boolean,
     showGrid: Boolean,
     selectedAspectRatio: AspectRatioOption,
+    selectedTimer: com.me.gpscam.model.TimerOption,
     autoTrackingEnabled: Boolean,
     selfieHelperEnabled: Boolean,
     showHistogram: Boolean,
@@ -55,6 +56,7 @@ fun SettingsDialog(
     onToggleAudio: (Boolean) -> Unit,
     onToggleGrid: (Boolean) -> Unit,
     onSelectAspectRatio: (AspectRatioOption) -> Unit,
+    onSelectTimer: (com.me.gpscam.model.TimerOption) -> Unit,
     onToggleAutoTracking: (Boolean) -> Unit,
     onToggleSelfieHelper: (Boolean) -> Unit,
     onToggleHistogram: (Boolean) -> Unit,
@@ -68,9 +70,9 @@ fun SettingsDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        containerColor = Color(0xFF141822).copy(alpha = 0.94f),
-        titleContentColor = Color.White,
-        textContentColor = Color.White,
+        containerColor = Color(0xFF1A1511).copy(alpha = 0.95f),
+        titleContentColor = Color(0xFFF5ECE0),
+        textContentColor = Color(0xFFF5ECE0),
         shape = RoundedCornerShape(24.dp),
         title = { Text("GPYES CAMRA Settings", fontSize = 18.sp, fontWeight = FontWeight.Bold) },
         text = {
@@ -83,7 +85,7 @@ fun SettingsDialog(
             ) {
                 Text(
                     text = "Address source: ${location.source}",
-                    color = Color(0xFF64D2FF),
+                    color = Color(0xFF7FD1AE),
                     fontSize = 12.sp,
                     fontWeight = FontWeight.SemiBold
                 )
@@ -113,7 +115,7 @@ fun SettingsDialog(
                 // Aspect Ratio selector (16:9, 9:16, 4:3, Open Gate)
                 Text(
                     text = "Aspect Ratio",
-                    color = Color.White.copy(alpha = 0.85f),
+                    color = Color(0xFFF5ECE0).copy(alpha = 0.85f),
                     fontSize = 12.sp,
                     fontWeight = FontWeight.SemiBold
                 )
@@ -139,6 +141,43 @@ fun SettingsDialog(
                         ) {
                             Text(
                                 text = ratio.label,
+                                color = if (active) Color.Black else Color.White,
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                    }
+                }
+
+                // Self-Timer selector (OFF / 3s / 5s / 10s)
+                Text(
+                    text = "Self-Timer",
+                    color = Color(0xFFF5ECE0).copy(alpha = 0.85f),
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    com.me.gpscam.model.TimerOption.entries.forEach { opt ->
+                        val active = opt == selectedTimer
+                        Box(
+                            modifier = Modifier
+                                .liquidGlass(
+                                    shape = RoundedCornerShape(12.dp),
+                                    tintColor = if (active) Color(0xFFE6C068) else Color.White,
+                                    tintAlpha = if (active) 0.88f else 0.10f,
+                                    sheenAlpha = 0.18f,
+                                    borderAlpha = if (active) 0.7f else 0.28f
+                                )
+                                .clickable { onSelectTimer(opt) }
+                                .padding(horizontal = 10.dp, vertical = 6.dp)
+                        ) {
+                            Text(
+                                text = opt.label,
                                 color = if (active) Color.Black else Color.White,
                                 fontSize = 11.5.sp,
                                 fontWeight = FontWeight.SemiBold
