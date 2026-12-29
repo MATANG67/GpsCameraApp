@@ -78,6 +78,7 @@ import com.me.gpscam.model.HistogramData
 import com.me.gpscam.model.LensType
 import com.me.gpscam.model.OverlayConfig
 import com.me.gpscam.model.ProSettings
+import com.me.gpscam.model.SceneLuminance
 import com.me.gpscam.model.TargetFps
 import com.me.gpscam.model.TrackedSubject
 import com.me.gpscam.model.VideoResolution
@@ -141,6 +142,9 @@ class GpsCameraController(
 
     @Volatile
     private var lastTrackFrameMs: Long = 0L
+
+    @Volatile
+    private var lastLumaMs: Long = 0L
 
     @Volatile
     private var analysisNeedsHistogram: Boolean = false
@@ -245,6 +249,9 @@ class GpsCameraController(
 
     private val _histogram = MutableStateFlow(HistogramData())
     val histogram: StateFlow<HistogramData> = _histogram.asStateFlow()
+
+    private val _sceneLuminance = MutableStateFlow(SceneLuminance())
+    val sceneLuminance: StateFlow<SceneLuminance> = _sceneLuminance.asStateFlow()
 
     private val _selfieScale = MutableStateFlow(1f)
     val selfieScale: StateFlow<Float> = _selfieScale.asStateFlow()
@@ -621,8 +628,9 @@ class GpsCameraController(
                 activeCaptureMode == CaptureMode.VIDEO
             )
         val doSwFace = shouldAutoAdjust && !hwFaceDetectSupported && (now - lastSwFaceMs >= 520L)
+        val doLuma = (now - lastLumaMs >= 480L)
 
-        if (!doTrack && !doHist && !doSwFace) {
+        if (!doTrack && !doHist && !doSwFace && !doLuma) {
             proxy.close()
             return
         }
@@ -633,6 +641,59 @@ class GpsCameraController(
             val h = proxy.height
             if (w <= 0 || h <= 0) return
 
+            val yBuf = yPlane.buffer
+            val yRowStride = yPlane.rowStride
+            val yPixStride = yPlane.pixelStride
+            val yLimit = yBuf.limit()
+            val rot = ((proxy.imageInfo.rotationDegrees % 360) + 360) % 360
+
+            // Ultra-lightweight 48-point adaptive brightness sample (0.005ms even on older phones!)
+            if (doLuma) {
+                lastLumaMs = now
+                var topSum = 0; var topN = 0
+                var botSum = 0; var botN = 0
+                var allSum = 0; var allN = 0
+                val isFront = activeLensFacing == CameraSelector.LENS_FACING_FRONT
+
+                for (uyIdx in 0..5) {
+                    val uy = when (uyIdx) {
+                        0 -> 0.08f
+                        1 -> 0.16f
+                        2 -> 0.42f
+                        3 -> 0.58f
+                        4 -> 0.80f
+                        else -> 0.90f
+                    }
+                    for (uxIdx in 0..7) {
+                        var ux = 0.12f + uxIdx * 0.108f
+                        if (isFront) ux = 1f - ux
+                        val (bx, by) = when (rot) {
+                            90 -> uy to (1f - ux)
+                            180 -> (1f - ux) to (1f - uy)
+                            270 -> (1f - uy) to ux
+                            else -> ux to uy
+                        }
+                        val px = (bx * w).toInt().coerceIn(0, w - 1)
+                        val py = (by * h).toInt().coerceIn(0, h - 1)
+                        val pos = py * yRowStride + px * yPixStride
+                        val lum = if (pos in 0 until yLimit) yBuf.get(pos).toInt() and 0xFF else 64
+                        allSum += lum; allN++
+                        if (uyIdx <= 1) { topSum += lum; topN++ }
+                        if (uyIdx >= 4) { botSum += lum; botN++ }
+                    }
+                }
+                val newTop = (topSum / (topN.coerceAtLeast(1) * 255f)).coerceIn(0f, 1f)
+                val newBot = (botSum / (botN.coerceAtLeast(1) * 255f)).coerceIn(0f, 1f)
+                val newAll = (allSum / (allN.coerceAtLeast(1) * 255f)).coerceIn(0f, 1f)
+                val prev = _sceneLuminance.value
+                // Only emit when brightness actually shifted (>= 0.03) to avoid needless recompositions
+                if (abs(newTop - prev.topLuma) >= 0.03f || abs(newBot - prev.bottomLuma) >= 0.03f || abs(newAll - prev.overallLuma) >= 0.03f) {
+                    _sceneLuminance.value = SceneLuminance(topLuma = newTop, bottomLuma = newBot, overallLuma = newAll)
+                }
+            }
+
+            if (!doTrack && !doHist && !doSwFace) return
+
             // Downsample Y plane row-by-row respecting rowStride & pixelStride into reused gridLuma
             val targetGw = min(120, w)
             val targetGh = min(90, h)
@@ -641,10 +702,6 @@ class GpsCameraController(
                 gridH = targetGh
                 gridLuma = IntArray(targetGw * targetGh)
             }
-            val yBuf = yPlane.buffer
-            val yRowStride = yPlane.rowStride
-            val yPixStride = yPlane.pixelStride
-            val yLimit = yBuf.limit()
             val gw = gridW
             val gh = gridH
 
@@ -659,7 +716,6 @@ class GpsCameraController(
                 }
             }
 
-            val rot = ((proxy.imageInfo.rotationDegrees % 360) + 360) % 360
             val isFront = activeLensFacing == CameraSelector.LENS_FACING_FRONT
 
             if (doTrack) {

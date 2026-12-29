@@ -52,6 +52,7 @@ fun SettingsDialog(
     selectedShutterSound: ShutterSound,
     location: GpsLocationData,
     hardwareSummary: String,
+    surfaceLuma: Float = 0.25f,
     onSaveMapsApiKey: (String) -> Unit,
     onToggleAudio: (Boolean) -> Unit,
     onToggleGrid: (Boolean) -> Unit,
@@ -67,10 +68,11 @@ fun SettingsDialog(
 ) {
     var apiKey by remember { mutableStateOf(initialMapsApiKey) }
     val context = LocalContext.current
+    val panelAlpha = (0.91f + surfaceLuma * 0.07f).coerceIn(0.90f, 0.98f)
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        containerColor = Color(0xFF1A1511).copy(alpha = 0.95f),
+        containerColor = Color(0xFF1A1511).copy(alpha = panelAlpha),
         titleContentColor = Color(0xFFF5ECE0),
         textContentColor = Color(0xFFF5ECE0),
         shape = RoundedCornerShape(24.dp),

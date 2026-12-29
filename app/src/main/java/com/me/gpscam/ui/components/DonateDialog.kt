@@ -31,8 +31,10 @@ import com.me.gpscam.R
 
 @Composable
 fun DonateDialog(
+    surfaceLuma: Float = 0.25f,
     onDismiss: () -> Unit
 ) {
+    val panelAlpha = (0.90f + surfaceLuma * 0.08f).coerceIn(0.88f, 0.97f)
     Dialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false)
@@ -44,7 +46,7 @@ fun DonateDialog(
                 .liquidGlass(
                     shape = RoundedCornerShape(28.dp),
                     tintColor = Color(0xFF1A1511),
-                    tintAlpha = 0.94f,
+                    tintAlpha = panelAlpha,
                     sheenAlpha = 0.24f,
                     borderAlpha = 0.62f,
                     accentGlow = Color(0xFFE6C068)

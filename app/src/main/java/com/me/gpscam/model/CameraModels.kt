@@ -185,6 +185,12 @@ data class HistogramData(
     val blue: FloatArray = FloatArray(48)
 )
 
+data class SceneLuminance(
+    val topLuma: Float = 0.25f,
+    val bottomLuma: Float = 0.25f,
+    val overallLuma: Float = 0.25f
+)
+
 data class TrackedSubject(
     val normX: Float,
     val normY: Float,
