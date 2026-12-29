@@ -158,4 +158,13 @@ class OverlayPrefs(context: Context) {
     fun setShowHistogram(enabled: Boolean) {
         prefs.edit().putBoolean("show_histogram", enabled).apply()
     }
+
+    fun getTimerOption(): com.me.gpscam.model.TimerOption {
+        val idx = prefs.getInt("timer_option", com.me.gpscam.model.TimerOption.OFF.ordinal)
+        return com.me.gpscam.model.TimerOption.entries.getOrElse(idx) { com.me.gpscam.model.TimerOption.OFF }
+    }
+
+    fun setTimerOption(option: com.me.gpscam.model.TimerOption) {
+        prefs.edit().putInt("timer_option", option.ordinal).apply()
+    }
 }
