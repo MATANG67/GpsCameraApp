@@ -49,6 +49,10 @@ class MainActivity : ComponentActivity() {
         prefs = OverlayPrefs(applicationContext)
         locationRepository = GpsLocationRepository(applicationContext) { prefs.getMapsApiKey() }
         cameraController = GpsCameraController(applicationContext)
+        runCatching {
+            com.me.gpscam.overlay.GpsCardRenderer.vibesTypeface =
+                androidx.core.content.res.ResourcesCompat.getFont(this, R.font.vibes)
+        }
 
         setContent {
             GpsCamTheme {
