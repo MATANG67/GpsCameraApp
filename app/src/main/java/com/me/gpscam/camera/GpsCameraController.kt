@@ -233,7 +233,10 @@ class GpsCameraController(
             val aspectStrategy = when (aspectRatio) {
                 AspectRatioOption.RATIO_16_9, AspectRatioOption.RATIO_9_16 ->
                     AspectRatioStrategy.RATIO_16_9_FALLBACK_AUTO_STRATEGY
-                AspectRatioOption.RATIO_4_3, AspectRatioOption.OPEN_GATE ->
+                AspectRatioOption.RATIO_1_1,
+                AspectRatioOption.RATIO_4_3,
+                AspectRatioOption.RATIO_3_2,
+                AspectRatioOption.OPEN_GATE ->
                     AspectRatioStrategy.RATIO_4_3_FALLBACK_AUTO_STRATEGY
             }
 
@@ -636,15 +639,28 @@ class GpsCameraController(
             val canvas = frame.overlayCanvas
             canvas.drawColor(android.graphics.Color.TRANSPARENT, PorterDuff.Mode.CLEAR)
             val cfg = liveOverlayConfig
-            if (cfg.visible) {
+            if (cfg.visible && canvas.width > 0 && canvas.height > 0) {
+                val cw = canvas.width
+                val ch = canvas.height
+                val rotation = ((frame.rotationDegrees % 360) + 360) % 360
+                val isPortraitSwap = rotation == 90 || rotation == 270
+                val drawW = if (isPortraitSwap) ch else cw
+                val drawH = if (isPortraitSwap) cw else ch
+
+                canvas.save()
+                canvas.translate(cw / 2f, ch / 2f)
+                // Undo sensor rotation so the GPS card always appears upright in playback
+                canvas.rotate(-rotation.toFloat())
+                canvas.translate(-drawW / 2f, -drawH / 2f)
                 GpsCardRenderer.drawCardOnFrame(
                     canvas = canvas,
-                    frameWidth = canvas.width,
-                    frameHeight = canvas.height,
+                    frameWidth = drawW,
+                    frameHeight = drawH,
                     config = cfg,
                     location = liveLocationData,
                     timestampMillis = System.currentTimeMillis()
                 )
+                canvas.restore()
             }
             true
         }
@@ -794,6 +810,7 @@ class GpsCameraController(
         config: OverlayConfig,
         location: GpsLocationData,
         mode: CaptureMode,
+        aspectRatio: AspectRatioOption,
         filter: CameraFilter,
         onShutterTriggered: () -> Unit = {},
         onSaved: (Uri) -> Unit = {},
@@ -801,6 +818,11 @@ class GpsCameraController(
     ) {
         val capture = imageCapture ?: run {
             onError("Camera not ready")
+            return
+        }
+
+        if (mode == CaptureMode.NIGHT) {
+            captureNightBurst(capture, config, location, aspectRatio, filter, onShutterTriggered, onSaved, onError)
             return
         }
 
@@ -817,27 +839,26 @@ class GpsCameraController(
 
                     scope.launch {
                         try {
-                            // Full sensor resolution when HI-RES mode is selected!
                             val maxDim = if (mode == CaptureMode.HI_RES) 16384 else 4096
                             val decoded = decodeMutableCapped(bytes, maxDim = maxDim)
                                 ?: error("Failed to decode image")
                             val oriented = rotateBitmapIfNeeded(decoded, rotation)
                             if (oriented !== decoded) decoded.recycle()
 
-                            // Apply selected live filter matrix directly onto photo
-                            if (filter != CameraFilter.NONE) {
-                                applyColorFilterInPlace(oriented, filter)
-                            }
+                            val cropped = cropToAspectRatio(oriented, aspectRatio)
+                            if (cropped !== oriented) oriented.recycle()
 
-                            // Subtle portrait edge vignette depth when in Portrait mode
+                            if (filter != CameraFilter.NONE) {
+                                applyColorFilterInPlace(cropped, filter)
+                            }
                             if (mode == CaptureMode.PORTRAIT) {
-                                applyPortraitDepthVignette(oriented)
+                                applyPortraitDepthVignette(cropped)
                             }
 
                             val stamped = if (config.visible) {
-                                GpsCardRenderer.burnIntoBitmap(oriented, config, location, now)
-                            } else oriented
-                            if (stamped !== oriented) oriented.recycle()
+                                GpsCardRenderer.burnIntoBitmap(cropped, config, location, now)
+                            } else cropped
+                            if (stamped !== cropped) cropped.recycle()
 
                             val jpegQuality = if (mode == CaptureMode.HI_RES) 98 else 92
                             val uri = saveStampedPhotoFast(stamped, location, now, jpegQuality)
@@ -861,6 +882,202 @@ class GpsCameraController(
                 }
             }
         )
+    }
+
+    /**
+     * Real computational Night Mode:
+     * 1. Fires a rapid 4-frame EV-bracketed burst (0, +1, +2, +3 clamped to hardware range)
+     * 2. Stacks & averages frames to cancel random sensor noise while preserving detail
+     * 3. Applies shadow-lift gamma tone curve + mild highlight protection
+     */
+    private fun captureNightBurst(
+        capture: ImageCapture,
+        config: OverlayConfig,
+        location: GpsLocationData,
+        aspectRatio: AspectRatioOption,
+        filter: CameraFilter,
+        onShutterTriggered: () -> Unit,
+        onSaved: (Uri) -> Unit,
+        onError: (String) -> Unit
+    ) {
+        val caps = _capabilities.value
+        val camera = activeCamera
+        val evOffsets = listOf(0, 1, 2, 3).map { it.coerceIn(caps.evRange.first, caps.evRange.last) }
+        val frames = mutableListOf<Pair<ByteArray, Int>>()
+
+        onShutterTriggered()
+
+        fun snapNext(index: Int) {
+            if (index >= evOffsets.size) {
+                // Restore neutral EV and merge burst on IO thread
+                camera?.let {
+                    runCatching { it.cameraControl.setExposureCompensationIndex(0) }
+                }
+                _statusMessage.value = "Night stacking…"
+                scope.launch {
+                    try {
+                        val now = System.currentTimeMillis()
+                        val merged = mergeNightBurst(frames)
+                            ?: error("Night stack failed")
+                        val cropped = cropToAspectRatio(merged, aspectRatio)
+                        if (cropped !== merged) merged.recycle()
+
+                        applyNightToneLift(cropped)
+
+                        if (filter != CameraFilter.NONE) {
+                            applyColorFilterInPlace(cropped, filter)
+                        }
+
+                        val stamped = if (config.visible) {
+                            GpsCardRenderer.burnIntoBitmap(cropped, config, location, now)
+                        } else cropped
+                        if (stamped !== cropped) cropped.recycle()
+
+                        val uri = saveStampedPhotoFast(stamped, location, now, 94)
+                        stamped.recycle()
+                        if (uri != null) {
+                            _lastCapturedUri.value = uri
+                            _statusMessage.value = "Night photo saved"
+                            mainExecutor.execute { onSaved(uri) }
+                        } else {
+                            mainExecutor.execute { onError("Failed to save night photo") }
+                        }
+                    } catch (e: Exception) {
+                        mainExecutor.execute { onError("Night failed: ${e.message}") }
+                    }
+                }
+                return
+            }
+
+            _statusMessage.value = "Night ${index + 1}/${evOffsets.size} • Hold steady"
+            camera?.let {
+                runCatching { it.cameraControl.setExposureCompensationIndex(evOffsets[index]) }
+            }
+
+            // Small settle delay so bracketed exposure actually takes effect
+            effectHandler.postDelayed({
+                capture.takePicture(
+                    captureExecutor,
+                    object : ImageCapture.OnImageCapturedCallback() {
+                        override fun onCaptureSuccess(image: ImageProxy) {
+                            val bytes = imageProxyToJpegBytes(image)
+                            val rot = image.imageInfo.rotationDegrees
+                            image.close()
+                            synchronized(frames) { frames.add(bytes to rot) }
+                            mainExecutor.execute { snapNext(index + 1) }
+                        }
+
+                        override fun onError(exception: ImageCaptureException) {
+                            if (frames.isNotEmpty()) {
+                                mainExecutor.execute { snapNext(evOffsets.size) }
+                            } else {
+                                mainExecutor.execute { onError("Night error: ${exception.message}") }
+                            }
+                        }
+                    }
+                )
+            }, if (index == 0) 60L else 190L)
+        }
+
+        snapNext(0)
+    }
+
+    private fun mergeNightBurst(rawFrames: List<Pair<ByteArray, Int>>): Bitmap? {
+        if (rawFrames.isEmpty()) return null
+        val bitmaps = rawFrames.mapNotNull { (bytes, rot) ->
+            val decoded = decodeMutableCapped(bytes, maxDim = 2560) ?: return@mapNotNull null
+            val oriented = rotateBitmapIfNeeded(decoded, rot)
+            if (oriented !== decoded) decoded.recycle()
+            oriented
+        }
+        if (bitmaps.isEmpty()) return null
+        if (bitmaps.size == 1) return bitmaps.first()
+
+        val w = bitmaps.first().width
+        val h = bitmaps.first().height
+        val count = w * h
+        val rSum = IntArray(count)
+        val gSum = IntArray(count)
+        val bSum = IntArray(count)
+        val rowBuf = IntArray(count)
+
+        val validBitmaps = bitmaps.filter { it.width == w && it.height == h }
+        val n = validBitmaps.size
+        validBitmaps.forEach { bmp ->
+            bmp.getPixels(rowBuf, 0, w, 0, 0, w, h)
+            for (i in 0 until count) {
+                val p = rowBuf[i]
+                rSum[i] += (p shr 16) and 0xFF
+                gSum[i] += (p shr 8) and 0xFF
+                bSum[i] += p and 0xFF
+            }
+            if (bmp !== bitmaps.first()) bmp.recycle()
+        }
+
+        // Average all frames pixel-by-pixel to cancel sensor grain and accumulate light
+        for (i in 0 until count) {
+            val r = (rSum[i] / n).coerceIn(0, 255)
+            val g = (gSum[i] / n).coerceIn(0, 255)
+            val b = (bSum[i] / n).coerceIn(0, 255)
+            rowBuf[i] = (0xFF shl 24) or (r shl 16) or (g shl 8) or b
+        }
+
+        val out = bitmaps.first()
+        out.setPixels(rowBuf, 0, w, 0, 0, w, h)
+        return out
+    }
+
+    private fun applyNightToneLift(bitmap: Bitmap) {
+        // Gamma LUT: lifts shadows noticeably while gently protecting highlights
+        val lut = IntArray(256) { i ->
+            val norm = i / 255.0
+            val lifted = Math.pow(norm, 0.76) * 1.05
+            (lifted.coerceIn(0.0, 1.0) * 255.0).roundToInt().coerceIn(0, 255)
+        }
+        val w = bitmap.width
+        val h = bitmap.height
+        val pixels = IntArray(w * h)
+        bitmap.getPixels(pixels, 0, w, 0, 0, w, h)
+        for (i in pixels.indices) {
+            val p = pixels[i]
+            val r = lut[(p shr 16) and 0xFF]
+            val g = lut[(p shr 8) and 0xFF]
+            val b = lut[p and 0xFF]
+            pixels[i] = (0xFF shl 24) or (r shl 16) or (g shl 8) or b
+        }
+        bitmap.setPixels(pixels, 0, w, 0, 0, w, h)
+    }
+
+    private fun cropToAspectRatio(bitmap: Bitmap, aspect: AspectRatioOption): Bitmap {
+        if (aspect.isOpenGate) return bitmap
+        val bw = bitmap.width.toFloat()
+        val bh = bitmap.height.toFloat()
+        if (bw <= 0f || bh <= 0f) return bitmap
+
+        val target = aspect.ratioW / aspect.ratioH
+        // Match orientation of portrait/landscape frame except explicit 16:9 / 9:16
+        val effectiveTarget = when (aspect) {
+            AspectRatioOption.RATIO_16_9 -> if (bh > bw && target > 1f) target else target
+            AspectRatioOption.RATIO_9_16 -> 9f / 16f
+            AspectRatioOption.RATIO_1_1 -> 1f
+            else -> if (bh > bw) aspect.ratioH / aspect.ratioW else target
+        }
+
+        val current = bw / bh
+        if (abs(current - effectiveTarget) < 0.03f) return bitmap
+
+        val (cropW, cropH) = if (current > effectiveTarget) {
+            (bh * effectiveTarget).roundToInt() to bh.roundToInt()
+        } else {
+            bw.roundToInt() to (bw / effectiveTarget).roundToInt()
+        }
+        val x = ((bitmap.width - cropW) / 2).coerceAtLeast(0)
+        val y = ((bitmap.height - cropH) / 2).coerceAtLeast(0)
+        val safeW = cropW.coerceAtMost(bitmap.width - x).coerceAtLeast(1)
+        val safeH = cropH.coerceAtMost(bitmap.height - y).coerceAtLeast(1)
+        val cropped = Bitmap.createBitmap(bitmap, x, y, safeW, safeH)
+        return if (cropped.isMutable && cropped.config == Bitmap.Config.ARGB_8888) cropped
+        else cropped.copy(Bitmap.Config.ARGB_8888, true).also { cropped.recycle() }
     }
 
     private fun applyColorFilterInPlace(bitmap: Bitmap, filter: CameraFilter) {
@@ -1121,8 +1338,6 @@ class GpsCameraController(
             }
         }.ifEmpty { listOf(TargetFps.FPS_30) }
 
-        val supportsRaw = rawCaps?.contains(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES_RAW) == true
-
         var minZ = info.zoomState.value?.minZoomRatio ?: 1f
         var maxZ = info.zoomState.value?.maxZoomRatio ?: 8f
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
@@ -1140,7 +1355,7 @@ class GpsCameraController(
             append("$sideLabel Cam ID: $camId\n")
             append("Max Sensor Photo: $maxPhotoLabel\n")
             append("Video: ${resolutions.joinToString("/") { it.shortLabel }} @ ${supportedFps.joinToString("/") { it.label }}fps\n")
-            append("OIS: ${if (supportsOis) "Yes" else "No"}  •  EIS: ${if (supportsEis) "Yes" else "No"}  •  RAW DNG: ${if (supportsRaw) "Yes" else "No"}\n")
+            append("OIS: ${if (supportsOis) "Yes" else "No"}  •  EIS: ${if (supportsEis) "Yes" else "No"}\n")
             append(String.format(Locale.US, "Zoom: %.1f× – %.1f×\n", minZ, maxZ))
             if (backLenses.isNotEmpty()) {
                 append("Lenses: ${backLenses.joinToString(", ") { "${it.label}(id:${it.cameraId}${if (it.isLogicalZoom) ",zoom" else ""})" }}")
@@ -1153,7 +1368,6 @@ class GpsCameraController(
             exactFpsRanges = exactRanges,
             supportsOis = supportsOis,
             supportsEis = supportsEis,
-            supportsRaw = supportsRaw,
             maxPhotoSizeLabel = maxPhotoLabel,
             isoRange = if (isoRange != null) isoRange.lower..isoRange.upper else 100..3200,
             exposureTimeRangeNs = if (expRange != null) expRange.lower..expRange.upper else 250_000L..1_000_000_000L,
