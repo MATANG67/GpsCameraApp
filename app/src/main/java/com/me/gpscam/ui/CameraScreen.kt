@@ -1,6 +1,13 @@
 package com.me.gpscam.ui
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.content.Intent
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.camera.core.CameraSelector
 import androidx.camera.view.PreviewView
 import androidx.compose.animation.AnimatedVisibility
@@ -45,6 +52,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AddAPhoto
 import androidx.compose.material.icons.filled.Cameraswitch
 import androidx.compose.material.icons.filled.FilterVintage
 import androidx.compose.material.icons.filled.FlashAuto
@@ -68,6 +76,8 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -90,6 +100,7 @@ import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.content.FileProvider
 import com.me.gpscam.audio.ShutterSoundPlayer
 import com.me.gpscam.camera.GpsCameraController
 import com.me.gpscam.data.OverlayPrefs
@@ -108,12 +119,14 @@ import com.me.gpscam.ui.components.LiquidGlassCard
 import com.me.gpscam.ui.components.OverlayEditorSheet
 import com.me.gpscam.ui.components.ProControlBar
 import com.me.gpscam.ui.components.SettingsDialog
+import com.me.gpscam.ui.components.StockCamDialog
 import com.me.gpscam.ui.components.adaptiveInkColor
 import com.me.gpscam.ui.components.concentricShape
 import com.me.gpscam.ui.components.liquidGlass
 import com.me.gpscam.ui.components.liquidGlassCircle
 import com.me.gpscam.ui.components.liquidPress
 import kotlinx.coroutines.delay
+import java.io.File
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
@@ -193,6 +206,8 @@ fun CameraScreen(
     var showEditorSheet by remember { mutableStateOf(false) }
     var showSettingsDialog by remember { mutableStateOf(false) }
     var showDonateDialog by remember { mutableStateOf(false) }
+    var showStockCamDialog by remember { mutableStateOf(false) }
+    var pendingStockPhotoUri by rememberSaveable { mutableStateOf<String?>(null) }
     var showGarageGate by remember { mutableStateOf(true) }
     var nowMillis by remember { mutableLongStateOf(System.currentTimeMillis()) }
     var previewSize by remember { mutableStateOf(IntSize(1, 1)) }
@@ -355,6 +370,86 @@ fun CameraScreen(
 
     LaunchedEffect(effectiveOverlayConfig, location) {
         cameraController.updateLiveOverlay(effectiveOverlayConfig, location)
+    }
+
+    // Fresh references so returning from heavy Stock Camera always stamps the latest GPS fix & card settings
+    val latestOverlayConfig by rememberUpdatedState(effectiveOverlayConfig)
+    val latestLocation by rememberUpdatedState(location)
+    val latestMode by rememberUpdatedState(captureMode)
+    val latestFilter by rememberUpdatedState(selectedFilter)
+    val latestShutterSound by rememberUpdatedState(selectedShutterSound)
+
+    val stockCameraLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.TakePicture()
+    ) { success ->
+        val rawUri = pendingStockPhotoUri
+        pendingStockPhotoUri = null
+        val uri = rawUri?.let { runCatching { Uri.parse(it) }.getOrNull() }
+        if (success && uri != null) {
+            shutterSoundPlayer.play(latestShutterSound)
+            cameraController.stampExternalPhotoUri(
+                sourceUri = uri,
+                config = latestOverlayConfig,
+                location = latestLocation,
+                mode = latestMode,
+                filter = latestFilter,
+                deleteSourceCacheFile = true,
+                onError = { msg -> cameraController.showStatus(msg) }
+            )
+        } else if (uri != null) {
+            runCatching { context.contentResolver.delete(uri, null, null) }
+        }
+    }
+
+    val galleryStampLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        if (uri != null) {
+            shutterSoundPlayer.play(latestShutterSound)
+            cameraController.stampExternalPhotoUri(
+                sourceUri = uri,
+                config = latestOverlayConfig,
+                location = latestLocation,
+                mode = latestMode,
+                filter = latestFilter,
+                deleteSourceCacheFile = false,
+                onError = { msg -> cameraController.showStatus(msg) }
+            )
+        }
+    }
+
+    fun launchStockCamera() {
+        runCatching {
+            val dir = File(context.cacheDir, "stock_captures").apply { mkdirs() }
+            val photoFile = File(dir, "stock_${System.currentTimeMillis()}.jpg")
+            val uri = FileProvider.getUriForFile(
+                context,
+                "${context.packageName}.fileprovider",
+                photoFile
+            )
+            pendingStockPhotoUri = uri.toString()
+            stockCameraLauncher.launch(uri)
+        }.onFailure { err ->
+            pendingStockPhotoUri = null
+            cameraController.showStatus("Stock camera unavailable: ${err.message?.take(32) ?: "error"}")
+        }
+    }
+
+    fun copyVivoCamera2Request() {
+        val text = buildString {
+            append("Subject: Request to enable full Camera2 multi-camera access (Ultra-Wide & Telephoto) for third-party apps\n\n")
+            append("Hello Vivo Team,\n\n")
+            append("I am using a Vivo smartphone and would like to request full Camera2 API access to the auxiliary rear lenses (ultra-wide and telephoto) for third-party apps via logical multi-camera zoom and/or physicalCameraIds.\n\n")
+            append("Currently, third-party camera apps (including GPS camera, pro video, and photography apps) are restricted to the main lens only or digital crop, while the stock Camera app can use every lens. Opening standard Android Camera2 multi-lens support would greatly improve the camera experience for all Vivo users.\n\n")
+            append("Thank you for considering this in a future Funtouch OS / OriginOS update.")
+        }
+        runCatching {
+            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+            cm?.setPrimaryClip(ClipData.newPlainText("Vivo Camera2 Request", text))
+            cameraController.showStatus("Copied! Paste in Vivo Feedback.")
+        }.onFailure {
+            cameraController.showStatus("Could not copy text")
+        }
     }
 
     val shutterScale by animateFloatAsState(
@@ -1110,16 +1205,41 @@ fun CameraScreen(
                 )
             }
 
-            // Centered Lens Switcher (UW / 1× / TELE) + Bottom-Right Effect/Filter Icon
+            // Bottom-Left Stock Cam + GPS Stamp | Centered Lens Switcher (UW / 1× / TELE) | Bottom-Right Effect/Filter Icon
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 16.dp)
             ) {
+                // Stock Cam + GPS Stamp button (real native UW / Telephoto + auto GPS card burn-in!)
+                IconButton(
+                    enabled = !isRecording,
+                    onClick = { showStockCamDialog = true },
+                    modifier = Modifier
+                        .align(Alignment.CenterStart)
+                        .size(40.dp)
+                        .liquidGlassCircle(
+                            tintAlpha = 0.30f,
+                            sheenAlpha = 0.28f,
+                            borderAlpha = 0.62f,
+                            accentGlow = VintageBrass,
+                            surfaceLuma = bottomLuma,
+                            useAdaptiveTint = true
+                        )
+                ) {
+                    Icon(
+                        Icons.Default.AddAPhoto,
+                        contentDescription = "Stock Cam + GPS Stamp",
+                        tint = bottomAccentInk,
+                        modifier = Modifier.size(19.dp)
+                    )
+                }
+
                 if (lensFacing == CameraSelector.LENS_FACING_BACK && capabilities.backLenses.isNotEmpty()) {
                     Row(
                         modifier = Modifier
                             .align(Alignment.Center)
+                            .padding(horizontal = 48.dp)
                             .liquidGlass(
                                 shape = lensBarShape,
                                 tintColor = VintageGlass,
@@ -1129,6 +1249,7 @@ fun CameraScreen(
                                 surfaceLuma = bottomLuma,
                                 useAdaptiveTint = true
                             )
+                            .horizontalScroll(rememberScrollState())
                             .padding(horizontal = 5.dp, vertical = 4.dp),
                         horizontalArrangement = Arrangement.spacedBy(4.dp),
                         verticalAlignment = Alignment.CenterVertically
@@ -1466,6 +1587,20 @@ fun CameraScreen(
         com.me.gpscam.ui.components.DonateDialog(
             surfaceLuma = overallLuma,
             onDismiss = { showDonateDialog = false }
+        )
+    }
+
+    if (showStockCamDialog) {
+        StockCamDialog(
+            surfaceLuma = overallLuma,
+            onOpenStockCamera = { launchStockCamera() },
+            onPickFromGallery = {
+                galleryStampLauncher.launch(
+                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                )
+            },
+            onCopyVivoRequest = { copyVivoCamera2Request() },
+            onDismiss = { showStockCamDialog = false }
         )
     }
 

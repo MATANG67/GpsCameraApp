@@ -2330,6 +2330,153 @@ class GpsCameraController(
         )
     }
 
+    @Volatile
+    private var isStampingExternal: Boolean = false
+
+    /**
+     * Stamps a photo captured via the device's native Stock Camera (real UW/Telephoto lenses & OEM ISP)
+     * or chosen from Gallery with the user's Liquid Glass GPS card, active filter, and EXIF GPS metadata.
+     */
+    fun stampExternalPhotoUri(
+        sourceUri: Uri,
+        config: OverlayConfig,
+        location: GpsLocationData,
+        mode: CaptureMode,
+        filter: CameraFilter,
+        deleteSourceCacheFile: Boolean = false,
+        onSaved: (Uri) -> Unit = {},
+        onError: (String) -> Unit = {}
+    ) {
+        if (isStampingExternal) {
+            _statusMessage.value = "Stamping photo…"
+            return
+        }
+        isStampingExternal = true
+        _statusMessage.value = "Stamping GPS card…"
+
+        scope.launch {
+            try {
+                val resolver = context.contentResolver
+                val now = System.currentTimeMillis()
+
+                // 1. Read EXIF orientation & optional fallback GPS coordinates from the source image
+                var rotationDeg = 0
+                var flipX = false
+                var exifLat: Double? = null
+                var exifLon: Double? = null
+                var exifAlt: Double? = null
+                runCatching {
+                    resolver.openInputStream(sourceUri)?.use { stream ->
+                        val exif = ExifInterface(stream)
+                        when (exif.getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)) {
+                            ExifInterface.ORIENTATION_ROTATE_90 -> rotationDeg = 90
+                            ExifInterface.ORIENTATION_ROTATE_180 -> rotationDeg = 180
+                            ExifInterface.ORIENTATION_ROTATE_270 -> rotationDeg = 270
+                            ExifInterface.ORIENTATION_FLIP_HORIZONTAL -> flipX = true
+                            ExifInterface.ORIENTATION_FLIP_VERTICAL -> { flipX = true; rotationDeg = 180 }
+                            ExifInterface.ORIENTATION_TRANSPOSE -> { flipX = true; rotationDeg = 90 }
+                            ExifInterface.ORIENTATION_TRANSVERSE -> { flipX = true; rotationDeg = 270 }
+                        }
+                        exif.latLong?.let { ll ->
+                            if (ll.size >= 2) {
+                                exifLat = ll[0]
+                                exifLon = ll[1]
+                            }
+                        }
+                        val alt = exif.getAltitude(Double.NaN)
+                        if (!alt.isNaN()) exifAlt = alt
+                    }
+                }
+
+                // Prefer live GPS fix; if unavailable, preserve original photo's embedded EXIF GPS
+                val effectiveLocation = if (location.hasFix) {
+                    location
+                } else if (exifLat != null && exifLon != null) {
+                    location.copy(
+                        latitude = exifLat,
+                        longitude = exifLon,
+                        altitudeMeters = exifAlt ?: location.altitudeMeters,
+                        source = "Photo EXIF"
+                    )
+                } else {
+                    location
+                }
+
+                // 2. Decode with memory-safe subsampling (up to 5000px long edge for crisp telephoto detail)
+                val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                resolver.openInputStream(sourceUri)?.use { stream ->
+                    BitmapFactory.decodeStream(stream, null, bounds)
+                }
+                if (bounds.outWidth <= 0 || bounds.outHeight <= 0) {
+                    error("Could not read photo")
+                }
+                var sample = 1
+                while (bounds.outWidth / sample > 5000 || bounds.outHeight / sample > 5000) {
+                    sample *= 2
+                }
+                val decodeOpts = BitmapFactory.Options().apply {
+                    inSampleSize = sample
+                    inMutable = true
+                    inPreferredConfig = Bitmap.Config.ARGB_8888
+                }
+                val decoded = resolver.openInputStream(sourceUri)?.use { stream ->
+                    BitmapFactory.decodeStream(stream, null, decodeOpts)
+                } ?: error("Failed to decode photo")
+
+                // 3. Apply EXIF rotation / mirror cleanly
+                val oriented = if (rotationDeg != 0 || flipX) {
+                    val m = Matrix()
+                    if (flipX) m.postScale(-1f, 1f)
+                    if (rotationDeg != 0) m.postRotate(rotationDeg.toFloat())
+                    val transformed = Bitmap.createBitmap(decoded, 0, 0, decoded.width, decoded.height, m, true)
+                    if (transformed !== decoded) decoded.recycle()
+                    if (transformed.isMutable && transformed.config == Bitmap.Config.ARGB_8888) transformed
+                    else transformed.copy(Bitmap.Config.ARGB_8888, true).also { transformed.recycle() }
+                } else {
+                    if (decoded.isMutable && decoded.config == Bitmap.Config.ARGB_8888) decoded
+                    else decoded.copy(Bitmap.Config.ARGB_8888, true).also { decoded.recycle() }
+                }
+
+                // 4. Optional active filter / portrait depth vignette, preserving Stock Cam lens framing
+                if (filter != CameraFilter.NONE) {
+                    applyColorFilterInPlace(oriented, filter)
+                }
+                if (mode == CaptureMode.PORTRAIT) {
+                    applyPortraitDepthVignette(oriented)
+                }
+
+                // 5. Burn in Liquid Glass GPS card & write to DCIM/GPYES_CAMRA with EXIF GPS tags
+                val stamped = if (config.visible) {
+                    GpsCardRenderer.burnIntoBitmap(oriented, config, effectiveLocation, now)
+                } else oriented
+                if (stamped !== oriented) oriented.recycle()
+
+                val savedUri = saveStampedPhotoFast(stamped, effectiveLocation, now, jpegQuality = 96)
+                stamped.recycle()
+
+                if (deleteSourceCacheFile) {
+                    runCatching { resolver.delete(sourceUri, null, null) }
+                }
+
+                if (savedUri != null) {
+                    _lastCapturedUri.value = savedUri
+                    _statusMessage.value = "Stock photo stamped & saved"
+                    mainExecutor.execute { onSaved(savedUri) }
+                } else {
+                    mainExecutor.execute { onError("Failed to save stamped photo") }
+                }
+            } catch (e: Exception) {
+                if (deleteSourceCacheFile) {
+                    runCatching { context.contentResolver.delete(sourceUri, null, null) }
+                }
+                _statusMessage.value = "Stamp failed"
+                mainExecutor.execute { onError("Stamp failed: ${e.message}") }
+            } finally {
+                isStampingExternal = false
+            }
+        }
+    }
+
     /**
      * Real computational Night Mode:
      * 1. Fires a rapid 4-frame EV-bracketed burst (0, +1, +2, +3 clamped to hardware range)
