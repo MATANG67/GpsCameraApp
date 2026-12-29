@@ -26,46 +26,60 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import com.me.gpscam.R
 
 @Composable
 fun DonateDialog(
     onDismiss: () -> Unit
 ) {
-    Dialog(onDismissRequest = onDismiss) {
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
         Box(
             modifier = Modifier
-                .fillMaxWidth()
-                .widthIn(max = 320.dp)
+                .fillMaxWidth(0.90f)
+                .widthIn(max = 360.dp)
                 .liquidGlass(
-                    shape = RoundedCornerShape(26.dp),
+                    shape = RoundedCornerShape(28.dp),
                     tintColor = Color(0xFF141822),
-                    tintAlpha = 0.88f,
+                    tintAlpha = 0.92f,
                     sheenAlpha = 0.24f,
-                    borderAlpha = 0.56f,
+                    borderAlpha = 0.60f,
                     accentGlow = Color(0xFFFFD60A)
                 )
-                .padding(20.dp)
+                .padding(22.dp)
         ) {
             Column(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(12.dp)
+                verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 Text(
-                    text = "You can motivate me.",
+                    text = "Support GPYES CAMRA ❤️",
                     color = Color(0xFFFFD60A),
-                    fontSize = 18.sp,
+                    fontSize = 19.sp,
                     fontWeight = FontWeight.Bold,
                     textAlign = TextAlign.Center
                 )
+
+                Text(
+                    text = "If this app helps you capture better moments, you can motivate me with a small tip! Every bit keeps GPYES CAMRA free, fast, and full of new features.",
+                    color = Color.White.copy(alpha = 0.88f),
+                    fontSize = 12.5.sp,
+                    lineHeight = 17.sp,
+                    textAlign = TextAlign.Center
+                )
+
+                Spacer(Modifier.height(2.dp))
 
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(18.dp))
                         .background(Color.White)
-                        .padding(10.dp),
+                        .padding(12.dp),
                     contentAlignment = Alignment.Center
                 ) {
                     Image(
@@ -74,9 +88,17 @@ fun DonateDialog(
                         contentScale = ContentScale.Fit,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(250.dp)
+                            .height(270.dp)
                     )
                 }
+
+                Text(
+                    text = "Thank you for your support! 🙏",
+                    color = Color.White.copy(alpha = 0.72f),
+                    fontSize = 11.5.sp,
+                    fontWeight = FontWeight.Medium,
+                    textAlign = TextAlign.Center
+                )
 
                 Spacer(Modifier.height(2.dp))
 
