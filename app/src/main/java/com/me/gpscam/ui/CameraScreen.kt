@@ -128,7 +128,7 @@ fun CameraScreen(
     val selfieScaleRaw by cameraController.selfieScale.collectAsState()
     val selfieHint by cameraController.selfieHint.collectAsState()
 
-    val shutterSoundPlayer = remember { ShutterSoundPlayer() }
+    val shutterSoundPlayer = remember { ShutterSoundPlayer(context) }
     var selectedShutterSound by remember { mutableStateOf(prefs.getShutterSound()) }
     var selectedAspectRatio by remember { mutableStateOf(prefs.getAspectRatio()) }
     var selectedTimer by remember { mutableStateOf(prefs.getTimerOption()) }
@@ -153,6 +153,8 @@ fun CameraScreen(
 
     var showEditorSheet by remember { mutableStateOf(false) }
     var showSettingsDialog by remember { mutableStateOf(false) }
+    var showDonateDialog by remember { mutableStateOf(false) }
+    var showGarageGate by remember { mutableStateOf(true) }
     var nowMillis by remember { mutableLongStateOf(System.currentTimeMillis()) }
     var previewSize by remember { mutableStateOf(IntSize(1, 1)) }
     var focusIndicator by remember { mutableStateOf<Offset?>(null) }
