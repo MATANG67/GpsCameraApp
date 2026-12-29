@@ -43,11 +43,11 @@ fun DonateDialog(
                 .widthIn(max = 360.dp)
                 .liquidGlass(
                     shape = RoundedCornerShape(28.dp),
-                    tintColor = Color(0xFF141822),
-                    tintAlpha = 0.92f,
+                    tintColor = Color(0xFF1A1511),
+                    tintAlpha = 0.94f,
                     sheenAlpha = 0.24f,
-                    borderAlpha = 0.60f,
-                    accentGlow = Color(0xFFFFD60A)
+                    borderAlpha = 0.62f,
+                    accentGlow = Color(0xFFE6C068)
                 )
                 .padding(22.dp)
         ) {
@@ -58,15 +58,16 @@ fun DonateDialog(
             ) {
                 Text(
                     text = "Support GPYES CAMRA ❤️",
-                    color = Color(0xFFFFD60A),
+                    color = Color(0xFFE6C068),
                     fontSize = 19.sp,
+                    fontFamily = androidx.compose.ui.text.font.FontFamily.Serif,
                     fontWeight = FontWeight.Bold,
                     textAlign = TextAlign.Center
                 )
 
                 Text(
                     text = "If this app helps you capture better moments, you can motivate me with a small tip! Every bit keeps GPYES CAMRA free, fast, and full of new features.",
-                    color = Color.White.copy(alpha = 0.88f),
+                    color = Color(0xFFF5ECE0).copy(alpha = 0.90f),
                     fontSize = 12.5.sp,
                     lineHeight = 17.sp,
                     textAlign = TextAlign.Center
@@ -94,7 +95,7 @@ fun DonateDialog(
 
                 Text(
                     text = "Thank you for your support! 🙏",
-                    color = Color.White.copy(alpha = 0.72f),
+                    color = Color(0xFFF5ECE0).copy(alpha = 0.74f),
                     fontSize = 11.5.sp,
                     fontWeight = FontWeight.Medium,
                     textAlign = TextAlign.Center
@@ -105,8 +106,8 @@ fun DonateDialog(
                 Button(
                     onClick = onDismiss,
                     colors = ButtonDefaults.buttonColors(
-                        containerColor = Color(0xFFFFD60A),
-                        contentColor = Color.Black
+                        containerColor = Color(0xFFE6C068),
+                        contentColor = Color(0xFF1A1511)
                     ),
                     shape = RoundedCornerShape(16.dp),
                     modifier = Modifier.fillMaxWidth()

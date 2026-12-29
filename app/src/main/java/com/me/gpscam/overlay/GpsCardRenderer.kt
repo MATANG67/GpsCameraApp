@@ -29,6 +29,58 @@ object GpsCardRenderer {
     @Volatile
     var vibesTypeface: Typeface? = null
 
+    data class RenderedCard(
+        val bitmap: Bitmap,
+        val drawLeft: Float,
+        val drawTop: Float
+    )
+
+    private data class CardLayout(
+        val entries: List<Triple<String, TextPaint, Float>>,
+        val layouts: List<StaticLayout>,
+        val boxWidth: Float,
+        val boxHeight: Float,
+        val left: Float,
+        val top: Float,
+        val padding: Float,
+        val scale: Float,
+        val contentWidth: Int,
+        val alignment: Layout.Alignment,
+        val textAlpha: Int
+    )
+
+    /**
+     * Pre-renders the Liquid Glass GPS card into a compact standalone Bitmap
+     * so 4K 60fps VideoCapture OverlayEffect only runs a single fast drawBitmap per frame.
+     */
+    fun renderCardToBitmap(
+        frameWidth: Int,
+        frameHeight: Int,
+        config: OverlayConfig,
+        location: GpsLocationData,
+        timestampMillis: Long = System.currentTimeMillis()
+    ): RenderedCard? {
+        if (!config.visible || frameWidth <= 0 || frameHeight <= 0) return null
+        val layout = measureCardLayout(frameWidth, frameHeight, config, location, timestampMillis) ?: return null
+        val haloPad = (6f * layout.scale).roundToInt().coerceAtLeast(4)
+        val bmpW = (layout.boxWidth.roundToInt() + haloPad * 2).coerceIn(1, frameWidth)
+        val bmpH = (layout.boxHeight.roundToInt() + haloPad * 2).coerceIn(1, frameHeight)
+        val bmp = Bitmap.createBitmap(bmpW, bmpH, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bmp)
+        drawPreparedCard(
+            canvas = canvas,
+            layout = layout,
+            config = config,
+            originX = haloPad.toFloat(),
+            originY = haloPad.toFloat()
+        )
+        return RenderedCard(
+            bitmap = bmp,
+            drawLeft = layout.left - haloPad,
+            drawTop = layout.top - haloPad
+        )
+    }
+
     fun drawCardOnFrame(
         canvas: Canvas,
         frameWidth: Int,
@@ -38,6 +90,17 @@ object GpsCardRenderer {
         timestampMillis: Long = System.currentTimeMillis()
     ) {
         if (!config.visible || frameWidth <= 0 || frameHeight <= 0) return
+        val layout = measureCardLayout(frameWidth, frameHeight, config, location, timestampMillis) ?: return
+        drawPreparedCard(canvas, layout, config, originX = layout.left, originY = layout.top)
+    }
+
+    private fun measureCardLayout(
+        frameWidth: Int,
+        frameHeight: Int,
+        config: OverlayConfig,
+        location: GpsLocationData,
+        timestampMillis: Long
+    ): CardLayout? {
 
         val scale = frameWidth.coerceAtMost(frameHeight) / 390f
         val margin = 14f * scale
@@ -158,7 +221,7 @@ object GpsCardRenderer {
             entries.add(Triple(noteLine, bodyPaint, 0f))
         }
 
-        if (entries.isEmpty()) return
+        if (entries.isEmpty()) return null
 
         val layouts = entries.map { (text, paint, _) ->
             StaticLayout.Builder
@@ -197,6 +260,40 @@ object GpsCardRenderer {
             .coerceIn(4f * scale, (frameWidth - boxWidth - 4f * scale).coerceAtLeast(4f * scale))
         val top = (baseTop + config.offsetYFraction * frameHeight)
             .coerceIn(4f * scale, (frameHeight - boxHeight - 4f * scale).coerceAtLeast(4f * scale))
+
+        return CardLayout(
+            entries = entries,
+            layouts = layouts,
+            boxWidth = boxWidth,
+            boxHeight = boxHeight,
+            left = left,
+            top = top,
+            padding = padding,
+            scale = scale,
+            contentWidth = contentWidth,
+            alignment = alignment,
+            textAlpha = textAlpha
+        )
+    }
+
+    private fun drawPreparedCard(
+        canvas: Canvas,
+        layout: CardLayout,
+        config: OverlayConfig,
+        originX: Float,
+        originY: Float
+    ) {
+        val entries = layout.entries
+        val layouts = layout.layouts
+        val boxWidth = layout.boxWidth
+        val boxHeight = layout.boxHeight
+        val left = originX
+        val top = originY
+        val padding = layout.padding
+        val scale = layout.scale
+        val contentWidth = layout.contentWidth
+        val alignment = layout.alignment
+        val textAlpha = layout.textAlpha
 
         val rect = RectF(left, top, left + boxWidth, top + boxHeight)
         val radius = config.cornerRadiusDp * scale

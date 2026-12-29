@@ -62,23 +62,23 @@ fun GarageGateLoadingScreen(
             .background(
                 Brush.verticalGradient(
                     colors = listOf(
-                        Color(0xFF2B2E34),
-                        Color(0xFF3E424A),
-                        Color(0xFF25282D),
-                        Color(0xFF1A1C20)
+                        Color(0xFF2D2722),
+                        Color(0xFF423931),
+                        Color(0xFF26201B),
+                        Color(0xFF181410)
                     )
                 )
             )
     ) {
-        // Horizontal corrugated steel slats + subtle weathered rust shading
+        // Horizontal corrugated steel slats + subtle warm patina shading
         Canvas(modifier = Modifier.fillMaxSize()) {
             val slatHeight = 30.dp.toPx()
             val count = (size.height / slatHeight).toInt() + 1
             for (i in 0..count) {
                 val y = i * slatHeight
-                // Top ridge highlight
+                // Top ridge warm metallic highlight
                 drawLine(
-                    color = Color.White.copy(alpha = 0.14f),
+                    color = Color(0xFFE6C068).copy(alpha = 0.14f),
                     start = Offset(0f, y + 2f),
                     end = Offset(size.width, y + 2f),
                     strokeWidth = 2.5f
@@ -87,8 +87,8 @@ fun GarageGateLoadingScreen(
                 drawRect(
                     brush = Brush.verticalGradient(
                         colors = listOf(
-                            Color.White.copy(alpha = if (i % 2 == 0) 0.06f else 0.03f),
-                            Color.Black.copy(alpha = 0.24f)
+                            Color(0xFFF5ECE0).copy(alpha = if (i % 2 == 0) 0.06f else 0.03f),
+                            Color.Black.copy(alpha = 0.28f)
                         ),
                         startY = y,
                         endY = y + slatHeight
@@ -98,7 +98,7 @@ fun GarageGateLoadingScreen(
                 )
                 // Deep seam between slats
                 drawLine(
-                    color = Color.Black.copy(alpha = 0.65f),
+                    color = Color.Black.copy(alpha = 0.68f),
                     start = Offset(0f, y + slatHeight - 1f),
                     end = Offset(size.width, y + slatHeight - 1f),
                     strokeWidth = 3f
@@ -106,18 +106,18 @@ fun GarageGateLoadingScreen(
             }
             // Vertical steel side tracks
             drawRect(
-                color = Color(0xFF15171A),
+                color = Color(0xFF14110E),
                 topLeft = Offset(0f, 0f),
                 size = androidx.compose.ui.geometry.Size(14.dp.toPx(), size.height)
             )
             drawRect(
-                color = Color(0xFF15171A),
+                color = Color(0xFF14110E),
                 topLeft = Offset(size.width - 14.dp.toPx(), 0f),
                 size = androidx.compose.ui.geometry.Size(14.dp.toPx(), size.height)
             )
         }
 
-        // Center vintage badge
+        // Center vintage brass liquid glass emblem
         Column(
             modifier = Modifier.align(Alignment.Center),
             horizontalAlignment = Alignment.CenterHorizontally,
@@ -127,27 +127,28 @@ fun GarageGateLoadingScreen(
                 modifier = Modifier
                     .liquidGlass(
                         shape = RoundedCornerShape(22.dp),
-                        tintColor = Color(0xFF12141A),
-                        tintAlpha = 0.56f,
-                        sheenAlpha = 0.24f,
-                        borderAlpha = 0.55f,
-                        accentGlow = Color(0xFFFFD60A)
+                        tintColor = Color(0xFF1A1511),
+                        tintAlpha = 0.62f,
+                        sheenAlpha = 0.26f,
+                        borderAlpha = 0.60f,
+                        accentGlow = Color(0xFFE6C068)
                     )
-                    .padding(horizontal = 26.dp, vertical = 16.dp)
+                    .padding(horizontal = 28.dp, vertical = 18.dp)
             ) {
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
                     Text(
                         text = "GPYES CAMRA",
-                        color = Color(0xFFFFD60A),
+                        color = Color(0xFFE6C068),
                         fontSize = 24.sp,
-                        fontWeight = FontWeight.Black,
-                        letterSpacing = 2.sp
+                        fontFamily = androidx.compose.ui.text.font.FontFamily.Serif,
+                        fontWeight = FontWeight.Bold,
+                        letterSpacing = 2.4.sp
                     )
                     Spacer(Modifier.height(4.dp))
                     Text(
-                        text = "Opening Shutter…",
-                        color = Color.White.copy(alpha = 0.80f),
-                        fontSize = 12.sp,
+                        text = "M.E. Vintage Optics  •  Opening Shutter…",
+                        color = Color(0xFFF5ECE0).copy(alpha = 0.78f),
+                        fontSize = 11.5.sp,
                         fontWeight = FontWeight.Medium
                     )
                 }

@@ -59,6 +59,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -72,10 +73,12 @@ import androidx.compose.ui.draw.scale
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLifecycleOwner
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
@@ -106,6 +109,12 @@ import kotlinx.coroutines.delay
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
+private val VintageBrass = Color(0xFFE6C068)
+private val VintageIvory = Color(0xFFF5ECE0)
+private val VintageGlass = Color(0xFF1A1511)
+private val VintageTeal = Color(0xFF7FD1AE)
+private val VintageCrimson = Color(0xFFD94A38)
+
 @Composable
 fun CameraScreen(
     hasAudioPermission: Boolean,
@@ -127,6 +136,7 @@ fun CameraScreen(
     val histogramData by cameraController.histogram.collectAsState()
     val selfieScaleRaw by cameraController.selfieScale.collectAsState()
     val selfieHint by cameraController.selfieHint.collectAsState()
+    val trackedSubject by cameraController.trackedSubject.collectAsState()
 
     val shutterSoundPlayer = remember { ShutterSoundPlayer(context) }
     var selectedShutterSound by remember { mutableStateOf(prefs.getShutterSound()) }
@@ -161,11 +171,18 @@ fun CameraScreen(
     var shutterFlash by remember { mutableStateOf(false) }
     var shutterBounce by remember { mutableStateOf(false) }
 
-    val previewView = remember {
+    // PERFORMANCE (SurfaceView) eliminates TextureView copy lag on 4K 60fps & Selfie!
+    // Switch to COMPATIBLE (TextureView) only when an active RenderEffect filter is selected.
+    val useCompatiblePreview = selectedFilter != CameraFilter.NONE &&
+        android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S
+    val previewView = remember(useCompatiblePreview) {
         PreviewView(context).apply {
             scaleType = PreviewView.ScaleType.FILL_CENTER
-            // COMPATIBLE (TextureView) allows real hardware RenderEffect filters including pure zero-color B&W!
-            implementationMode = PreviewView.ImplementationMode.COMPATIBLE
+            implementationMode = if (useCompatiblePreview) {
+                PreviewView.ImplementationMode.COMPATIBLE
+            } else {
+                PreviewView.ImplementationMode.PERFORMANCE
+            }
         }
     }
 
@@ -184,14 +201,11 @@ fun CameraScreen(
         }
     }
 
-    LaunchedEffect(overlayConfig, location) {
-        cameraController.updateLiveOverlay(overlayConfig, location)
-    }
-
-    LaunchedEffect(proSettings.enabled, proSettings.showHistogram, selfieHelperEnabled) {
+    LaunchedEffect(proSettings.enabled, proSettings.showHistogram, selfieHelperEnabled, autoTrackingEnabled) {
         cameraController.updateAnalysisFlags(
             needHistogram = proSettings.enabled && proSettings.showHistogram,
-            needSelfieHelper = selfieHelperEnabled
+            needSelfieHelper = selfieHelperEnabled,
+            autoTrackingEnabled = autoTrackingEnabled
         )
     }
 
@@ -202,9 +216,9 @@ fun CameraScreen(
         }
     }
 
-    LaunchedEffect(focusIndicator, autoTrackingEnabled, captureMode) {
-        if (focusIndicator != null && !(autoTrackingEnabled && captureMode == CaptureMode.VIDEO)) {
-            delay(1000L)
+    LaunchedEffect(focusIndicator) {
+        if (focusIndicator != null) {
+            delay(950L)
             focusIndicator = null
         }
     }
@@ -225,6 +239,7 @@ fun CameraScreen(
 
     val physicalLensKey = requestedBackLens?.takeIf { !it.isLogicalZoom }?.cameraId
     LaunchedEffect(
+        useCompatiblePreview,
         lensFacing,
         physicalLensKey,
         captureMode,
@@ -262,12 +277,15 @@ fun CameraScreen(
         )
     }
 
-    LaunchedEffect(capabilities.supportedResolutions, capabilities.supportedFps) {
+    // Per-resolution FPS clamping — ensures 4K 120fps is never stuck/shown if unsupported!
+    val currentResFpsList = capabilities.fpsFor(selectedResolution)
+    LaunchedEffect(capabilities.supportedResolutions, capabilities.supportedFpsByResolution, selectedResolution) {
         if (capabilities.supportedResolutions.isNotEmpty() && selectedResolution !in capabilities.supportedResolutions) {
             selectedResolution = capabilities.supportedResolutions.first()
         }
-        if (capabilities.supportedFps.isNotEmpty() && selectedFps !in capabilities.supportedFps) {
-            selectedFps = capabilities.supportedFps.last()
+        val allowedFps = capabilities.fpsFor(selectedResolution)
+        if (allowedFps.isNotEmpty() && selectedFps !in allowedFps) {
+            selectedFps = allowedFps.lastOrNull { it.fps <= selectedFps.fps } ?: allowedFps.first()
         }
     }
 
@@ -276,7 +294,8 @@ fun CameraScreen(
         prefs.saveOverlayConfig(newCfg)
     }
 
-    // Smooth animated Auto-Adjust box scale for Front Selfie, GROUP mode, and VIDEO mode!
+    // Smooth animated Auto-Adjust box scale for Front Selfie, GROUP mode, and VIDEO mode
+    // Strictly capped so the card never overwhelms or overflows the selfie frame!
     val autoScaleActive = selfieHelperEnabled && (
         lensFacing == CameraSelector.LENS_FACING_FRONT ||
             captureMode == CaptureMode.GROUP ||
@@ -285,15 +304,15 @@ fun CameraScreen(
     val targetCardScale = if (autoScaleActive) selfieScaleRaw else 1f
     val animatedCardScale by animateFloatAsState(
         targetValue = targetCardScale,
-        animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessLow),
-        label = "selfieBoxScale"
+        animationSpec = spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMediumLow),
+        label = "autoBoxScale"
     )
-    val effectiveOverlayConfig = remember(overlayConfig, animatedCardScale) {
-        if (abs(animatedCardScale - 1f) < 0.01f) overlayConfig
+    val effectiveOverlayConfig = remember(overlayConfig, animatedCardScale, autoScaleActive) {
+        if (!autoScaleActive) overlayConfig
         else overlayConfig.copy(
-            boxWidthFraction = (overlayConfig.boxWidthFraction * animatedCardScale).coerceIn(0.52f, 0.96f),
-            fontSizeSp = (overlayConfig.fontSizeSp * animatedCardScale).coerceIn(8.5f, 16f),
-            paddingDp = (overlayConfig.paddingDp * animatedCardScale).coerceIn(8f, 20f)
+            boxWidthFraction = (overlayConfig.boxWidthFraction * animatedCardScale).coerceIn(0.44f, 0.82f),
+            fontSizeSp = (overlayConfig.fontSizeSp * animatedCardScale).coerceIn(7.8f, 10.6f),
+            paddingDp = (overlayConfig.paddingDp * animatedCardScale).coerceIn(6f, 11f)
         )
     }
 
@@ -316,35 +335,38 @@ fun CameraScreen(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color.Black)
+            .background(Color(0xFF0E0B09))
     ) {
-        // 1. Live Camera Viewfinder
-        AndroidView(
-            factory = { previewView },
-            modifier = Modifier
-                .fillMaxSize()
-                .onSizeChanged { previewSize = it }
-                .pointerInput(autoTrackingEnabled, captureMode) {
-                    detectTapGestures { offset ->
-                        focusIndicator = offset
-                        cameraController.focusAt(
-                            offset.x,
-                            offset.y,
-                            lockTracking = autoTrackingEnabled && captureMode == CaptureMode.VIDEO
-                        )
-                    }
-                }
-                .pointerInput(capabilities) {
-                    detectTransformGestures { _, _, zoom, _ ->
-                        if (zoom != 1f) {
-                            cameraController.setZoomRatio(zoomRatio * zoom)
+        // 1. Live Camera Viewfinder (SurfaceView by default; TextureView when RenderEffect filter is ON)
+        key(useCompatiblePreview) {
+            AndroidView(
+                factory = { previewView },
+                modifier = Modifier
+                    .fillMaxSize()
+                    .onSizeChanged { previewSize = it }
+                    .pointerInput(autoTrackingEnabled) {
+                        detectTapGestures { offset ->
+                            if (autoTrackingEnabled) {
+                                focusIndicator = null
+                                cameraController.startTrackingAt(offset.x, offset.y)
+                            } else {
+                                focusIndicator = offset
+                                cameraController.focusAt(offset.x, offset.y, lockTracking = false)
+                            }
                         }
                     }
-                }
-        )
+                    .pointerInput(capabilities) {
+                        detectTransformGestures { _, _, zoom, _ ->
+                            if (zoom != 1f) {
+                                cameraController.setZoomRatio(zoomRatio * zoom)
+                            }
+                        }
+                    }
+            )
+        }
 
         // Real hardware ColorMatrix filter on live viewfinder (API 31+ — true 0% saturation pure B&W & Noir!)
-        LaunchedEffect(selectedFilter) {
+        LaunchedEffect(previewView, selectedFilter, useCompatiblePreview) {
             if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S) {
                 if (selectedFilter == CameraFilter.NONE) {
                     previewView.setRenderEffect(null)
@@ -417,12 +439,12 @@ fun CameraScreen(
             Box(
                 modifier = Modifier
                     .size(120.dp)
-                    .liquidGlassCircle(tintAlpha = 0.48f, sheenAlpha = 0.28f, borderAlpha = 0.78f, accentGlow = Color(0xFFFFD60A)),
+                    .liquidGlassCircle(tintAlpha = 0.48f, sheenAlpha = 0.28f, borderAlpha = 0.78f, accentGlow = VintageBrass),
                 contentAlignment = Alignment.Center
             ) {
                 Text(
                     text = "$countdownRemaining",
-                    color = Color(0xFFFFD60A),
+                    color = VintageBrass,
                     fontSize = 56.sp,
                     fontWeight = FontWeight.Bold
                 )
@@ -454,7 +476,7 @@ fun CameraScreen(
                     .height(1.5.dp)
                     .align(Alignment.Center)
                     .padding(horizontal = 24.dp)
-                    .background(Color(0xFFFFD60A).copy(alpha = 0.58f))
+                    .background(VintageBrass.copy(alpha = 0.58f))
             )
         }
 
@@ -463,10 +485,31 @@ fun CameraScreen(
             Box(modifier = Modifier.fillMaxSize().background(Color.White.copy(alpha = 0.52f)))
         }
 
+        // Subtle vintage rangefinder corner L-ticks (lightweight static canvas)
+        Canvas(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(horizontal = 18.dp, vertical = 96.dp)
+        ) {
+            val tick = 18.dp.toPx()
+            val stroke = 1.4.dp.toPx()
+            val c = VintageBrass.copy(alpha = 0.34f)
+            val w = size.width
+            val h = size.height
+            drawLine(c, Offset(0f, 0f), Offset(tick, 0f), strokeWidth = stroke, cap = StrokeCap.Round)
+            drawLine(c, Offset(0f, 0f), Offset(0f, tick), strokeWidth = stroke, cap = StrokeCap.Round)
+            drawLine(c, Offset(w, 0f), Offset(w - tick, 0f), strokeWidth = stroke, cap = StrokeCap.Round)
+            drawLine(c, Offset(w, 0f), Offset(w, tick), strokeWidth = stroke, cap = StrokeCap.Round)
+            drawLine(c, Offset(0f, h), Offset(tick, h), strokeWidth = stroke, cap = StrokeCap.Round)
+            drawLine(c, Offset(0f, h), Offset(0f, h - tick), strokeWidth = stroke, cap = StrokeCap.Round)
+            drawLine(c, Offset(w, h), Offset(w - tick, h), strokeWidth = stroke, cap = StrokeCap.Round)
+            drawLine(c, Offset(w, h), Offset(w, h - tick), strokeWidth = stroke, cap = StrokeCap.Round)
+        }
+
         // Optional 3x3 grid
         if (showGrid) {
             Canvas(modifier = Modifier.fillMaxSize()) {
-                val color = Color.White.copy(alpha = 0.25f)
+                val color = VintageIvory.copy(alpha = 0.24f)
                 val w = size.width
                 val h = size.height
                 drawLine(color, Offset(w / 3f, 0f), Offset(w / 3f, h), strokeWidth = 1.5f)
@@ -476,10 +519,9 @@ fun CameraScreen(
             }
         }
 
-        // Animated liquid glass AF / Tracking ring
-        AnimatedVisibility(visible = focusIndicator != null, enter = fadeIn(tween(120)), exit = fadeOut(tween(240))) {
+        // Standard tap-to-focus ring (when Auto-Tracking is OFF)
+        AnimatedVisibility(visible = focusIndicator != null && trackedSubject == null, enter = fadeIn(tween(120)), exit = fadeOut(tween(240))) {
             focusIndicator?.let { pos ->
-                val isTracking = autoTrackingEnabled && captureMode == CaptureMode.VIDEO
                 Box(
                     modifier = Modifier
                         .offset { IntOffset((pos.x - 36).roundToInt(), (pos.y - 36).roundToInt()) }
@@ -491,13 +533,104 @@ fun CameraScreen(
                             sheenAlpha = 0.08f,
                             borderAlpha = 0.90f,
                             borderWidth = 1.8.dp,
-                            accentGlow = if (isTracking) Color(0xFF64D2FF) else Color(0xFFFFD60A)
+                            accentGlow = VintageBrass
                         )
                 )
             }
         }
 
-        // 2. Floating Realistic Liquid Glass Top Bar
+        // LIVE Moving Auto-Tracking Subject Reticle (follows people, animals & objects!)
+        val activeTrack = trackedSubject
+        val smoothTrackX by animateFloatAsState(
+            targetValue = activeTrack?.normX ?: 0.5f,
+            animationSpec = spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMedium),
+            label = "trackX"
+        )
+        val smoothTrackY by animateFloatAsState(
+            targetValue = activeTrack?.normY ?: 0.5f,
+            animationSpec = spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMedium),
+            label = "trackY"
+        )
+        if (activeTrack != null && previewSize.width > 1 && previewSize.height > 1) {
+            val reticleColor = if (activeTrack.isSearching) VintageBrass else VintageTeal
+            val boxPx = (minOf(previewSize.width, previewSize.height) * activeTrack.boxSizeNorm).coerceIn(110f, 240f)
+            val centerX = smoothTrackX * previewSize.width
+            val centerY = smoothTrackY * previewSize.height
+
+            Box(
+                modifier = Modifier
+                    .offset {
+                        IntOffset(
+                            (centerX - boxPx / 2f).roundToInt(),
+                            (centerY - boxPx / 2f - 28f).roundToInt()
+                        )
+                    }
+            ) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Row(
+                        modifier = Modifier
+                            .liquidGlass(
+                                shape = RoundedCornerShape(10.dp),
+                                tintColor = VintageGlass,
+                                tintAlpha = 0.62f,
+                                sheenAlpha = 0.16f,
+                                borderAlpha = 0.68f,
+                                accentGlow = reticleColor
+                            )
+                            .padding(horizontal = 7.dp, vertical = 2.dp),
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(6.dp)
+                                .clip(CircleShape)
+                                .background(reticleColor)
+                        )
+                        Text(
+                            text = activeTrack.label,
+                            color = reticleColor,
+                            fontSize = 8.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            letterSpacing = 0.6.sp
+                        )
+                        Text(
+                            text = "×",
+                            color = VintageIvory,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier
+                                .clickable { cameraController.clearTracking() }
+                                .padding(horizontal = 2.dp)
+                        )
+                    }
+
+                    Canvas(
+                        modifier = Modifier.size(with(androidx.compose.ui.platform.LocalDensity.current) { boxPx.toDp() })
+                    ) {
+                        val s = size.width
+                        val arm = s * 0.22f
+                        val st = 2.4.dp.toPx()
+                        // Top-left bracket
+                        drawLine(reticleColor, Offset(0f, 0f), Offset(arm, 0f), strokeWidth = st, cap = StrokeCap.Round)
+                        drawLine(reticleColor, Offset(0f, 0f), Offset(0f, arm), strokeWidth = st, cap = StrokeCap.Round)
+                        // Top-right bracket
+                        drawLine(reticleColor, Offset(s, 0f), Offset(s - arm, 0f), strokeWidth = st, cap = StrokeCap.Round)
+                        drawLine(reticleColor, Offset(s, 0f), Offset(s, arm), strokeWidth = st, cap = StrokeCap.Round)
+                        // Bottom-left bracket
+                        drawLine(reticleColor, Offset(0f, s), Offset(arm, s), strokeWidth = st, cap = StrokeCap.Round)
+                        drawLine(reticleColor, Offset(0f, s), Offset(0f, s - arm), strokeWidth = st, cap = StrokeCap.Round)
+                        // Bottom-right bracket
+                        drawLine(reticleColor, Offset(s, s), Offset(s - arm, s), strokeWidth = st, cap = StrokeCap.Round)
+                        drawLine(reticleColor, Offset(s, s), Offset(s, s - arm), strokeWidth = st, cap = StrokeCap.Round)
+                        // Precision center crosshair dot
+                        drawCircle(reticleColor.copy(alpha = 0.85f), radius = 2.6.dp.toPx(), center = center)
+                    }
+                }
+            }
+        }
+
+        // 2. Floating Realistic Vintage Liquid Glass Top Bar
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -511,10 +644,10 @@ fun CameraScreen(
                     .fillMaxWidth()
                     .liquidGlass(
                         shape = RoundedCornerShape(24.dp),
-                        tintColor = Color(0xFF10141E),
-                        tintAlpha = 0.36f,
+                        tintColor = VintageGlass,
+                        tintAlpha = 0.42f,
                         sheenAlpha = 0.24f,
-                        borderAlpha = 0.48f,
+                        borderAlpha = 0.50f,
                         borderWidth = 1.dp
                     )
                     .horizontalScroll(rememberScrollState())
@@ -533,12 +666,13 @@ fun CameraScreen(
                     selectedResolution = resList[(idx + 1) % resList.size]
                 }
 
-                val fpsList = capabilities.supportedFps
+                // Cycle FPS strictly over frame rates actually supported by the selected resolution!
+                val fpsList = currentResFpsList
                 TopGlassChip(
                     label = "${selectedFps.label} FPS",
                     highlighted = selectedFps == TargetFps.FPS_60 || selectedFps == TargetFps.FPS_120
                 ) {
-                    val idx = fpsList.indexOf(selectedFps)
+                    val idx = fpsList.indexOf(selectedFps).coerceAtLeast(0)
                     selectedFps = fpsList[(idx + 1) % fpsList.size]
                 }
 
@@ -587,10 +721,10 @@ fun CameraScreen(
                     modifier = Modifier
                         .size(34.dp)
                         .liquidGlassCircle(
-                            tintAlpha = 0.30f,
+                            tintAlpha = 0.34f,
                             sheenAlpha = 0.24f,
-                            borderAlpha = if (flashOption == FlashOption.OFF) 0.34f else 0.72f,
-                            accentGlow = if (flashOption == FlashOption.OFF) null else Color(0xFFFFD60A)
+                            borderAlpha = if (flashOption == FlashOption.OFF) 0.34f else 0.76f,
+                            accentGlow = if (flashOption == FlashOption.OFF) null else VintageBrass
                         )
                 ) {
                     val icon = when (flashOption) {
@@ -602,7 +736,7 @@ fun CameraScreen(
                     Icon(
                         icon,
                         contentDescription = "Flash",
-                        tint = if (flashOption == FlashOption.OFF) Color.White else Color(0xFFFFD60A),
+                        tint = if (flashOption == FlashOption.OFF) VintageIvory else VintageBrass,
                         modifier = Modifier.size(18.dp)
                     )
                 }
@@ -611,34 +745,56 @@ fun CameraScreen(
                     onClick = { showSettingsDialog = true },
                     modifier = Modifier
                         .size(34.dp)
-                        .liquidGlassCircle(tintAlpha = 0.30f, sheenAlpha = 0.24f, borderAlpha = 0.38f)
+                        .liquidGlassCircle(tintAlpha = 0.34f, sheenAlpha = 0.24f, borderAlpha = 0.38f)
                 ) {
-                    Icon(Icons.Default.Settings, contentDescription = "Settings", tint = Color.White, modifier = Modifier.size(18.dp))
+                    Icon(Icons.Default.Settings, contentDescription = "Settings", tint = VintageIvory, modifier = Modifier.size(18.dp))
                 }
             }
 
-            // Small floating Donate bar at the top side
+            // Vintage Wordmark + Top-Right Floating Donate Button
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(top = 6.dp, end = 4.dp),
-                horizontalArrangement = Arrangement.End
+                    .padding(top = 6.dp, start = 4.dp, end = 4.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
             ) {
                 Box(
                     modifier = Modifier
                         .liquidGlass(
                             shape = RoundedCornerShape(14.dp),
-                            tintColor = Color(0xFFFFD60A),
-                            tintAlpha = 0.16f,
-                            sheenAlpha = 0.22f,
-                            borderAlpha = 0.45f
+                            tintColor = VintageGlass,
+                            tintAlpha = 0.32f,
+                            sheenAlpha = 0.16f,
+                            borderAlpha = 0.30f
+                        )
+                        .padding(horizontal = 9.dp, vertical = 3.dp)
+                ) {
+                    Text(
+                        text = "GPYES CAMRA · M.E.",
+                        color = VintageIvory.copy(alpha = 0.78f),
+                        fontSize = 9.sp,
+                        fontFamily = FontFamily.Serif,
+                        fontWeight = FontWeight.SemiBold,
+                        letterSpacing = 1.sp
+                    )
+                }
+
+                Box(
+                    modifier = Modifier
+                        .liquidGlass(
+                            shape = RoundedCornerShape(14.dp),
+                            tintColor = VintageBrass,
+                            tintAlpha = 0.20f,
+                            sheenAlpha = 0.24f,
+                            borderAlpha = 0.56f
                         )
                         .clickable { showDonateDialog = true }
                         .padding(horizontal = 11.dp, vertical = 4.dp)
                 ) {
                     Text(
                         text = "Donate",
-                        color = Color(0xFFFFD60A),
+                        color = VintageBrass,
                         fontSize = 10.5.sp,
                         fontWeight = FontWeight.Bold
                     )
@@ -647,10 +803,10 @@ fun CameraScreen(
 
             // Live Auto-Adjust / HI-RES / Recording / Status pills
             AnimatedVisibility(visible = captureMode == CaptureMode.HI_RES && capabilities.maxPhotoSizeLabel.isNotBlank()) {
-                InfoGlassPill("HI-RES • ${capabilities.maxPhotoSizeLabel}", Color(0xFFFFD60A))
+                InfoGlassPill("HI-RES • ${capabilities.maxPhotoSizeLabel}", VintageBrass)
             }
             AnimatedVisibility(visible = autoScaleActive && selfieHint != null) {
-                InfoGlassPill(selfieHint ?: "", Color(0xFF64D2FF))
+                InfoGlassPill(selfieHint ?: "", VintageTeal)
             }
             AnimatedVisibility(
                 visible = isRecording,
@@ -662,7 +818,7 @@ fun CameraScreen(
                 Row(
                     modifier = Modifier
                         .padding(top = 8.dp)
-                        .liquidGlass(shape = RoundedCornerShape(18.dp), tintColor = Color(0xFFE53935), tintAlpha = 0.72f, sheenAlpha = 0.24f, borderAlpha = 0.58f)
+                        .liquidGlass(shape = RoundedCornerShape(18.dp), tintColor = VintageCrimson, tintAlpha = 0.78f, sheenAlpha = 0.24f, borderAlpha = 0.58f)
                         .padding(horizontal = 14.dp, vertical = 5.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(7.dp)
@@ -755,7 +911,7 @@ fun CameraScreen(
                 Row(
                     modifier = Modifier
                         .padding(horizontal = 12.dp)
-                        .liquidGlass(shape = RoundedCornerShape(20.dp), tintColor = Color(0xFF10141E), tintAlpha = 0.44f, sheenAlpha = 0.22f, borderAlpha = 0.42f)
+                        .liquidGlass(shape = RoundedCornerShape(20.dp), tintColor = VintageGlass, tintAlpha = 0.44f, sheenAlpha = 0.22f, borderAlpha = 0.42f)
                         .horizontalScroll(rememberScrollState())
                         .padding(horizontal = 8.dp, vertical = 6.dp),
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -766,7 +922,7 @@ fun CameraScreen(
                             modifier = Modifier
                                 .liquidGlass(
                                     shape = RoundedCornerShape(12.dp),
-                                    tintColor = if (active) Color(0xFFFFD60A) else Color.White,
+                                    tintColor = if (active) VintageBrass else Color.White,
                                     tintAlpha = if (active) 0.88f else 0.12f,
                                     sheenAlpha = 0.20f,
                                     borderAlpha = if (active) 0.72f else 0.28f
@@ -809,7 +965,7 @@ fun CameraScreen(
                     Row(
                         modifier = Modifier
                             .align(Alignment.Center)
-                            .liquidGlass(shape = RoundedCornerShape(22.dp), tintColor = Color(0xFF10141E), tintAlpha = 0.40f, sheenAlpha = 0.24f, borderAlpha = 0.44f)
+                            .liquidGlass(shape = RoundedCornerShape(22.dp), tintColor = VintageGlass, tintAlpha = 0.40f, sheenAlpha = 0.24f, borderAlpha = 0.44f)
                             .padding(horizontal = 6.dp, vertical = 4.dp),
                         horizontalArrangement = Arrangement.spacedBy(4.dp),
                         verticalAlignment = Alignment.CenterVertically
@@ -839,7 +995,7 @@ fun CameraScreen(
                                         tintAlpha = if (isActive) 0.24f else 0f,
                                         sheenAlpha = if (isActive) 0.26f else 0f,
                                         borderAlpha = if (isActive) 0.68f else 0f,
-                                        accentGlow = if (isActive) Color(0xFFFFD60A) else null
+                                        accentGlow = if (isActive) VintageBrass else null
                                     )
                                     .clickable(enabled = !isRecording) {
                                         requestedBackLens = lens
@@ -849,7 +1005,7 @@ fun CameraScreen(
                             ) {
                                 Text(
                                     text = if (isActive) displayLabel else lens.label,
-                                    color = if (isActive) Color(0xFFFFD60A) else Color.White,
+                                    color = if (isActive) VintageBrass else Color.White,
                                     fontSize = 11.sp,
                                     fontWeight = FontWeight.Bold
                                 )
@@ -874,7 +1030,7 @@ fun CameraScreen(
                     Icon(
                         Icons.Default.FilterVintage,
                         contentDescription = "Effects & Filters",
-                        tint = if (selectedFilter == CameraFilter.NONE && !showFilterStrip) Color.White else Color(0xFFFFD60A),
+                        tint = if (selectedFilter == CameraFilter.NONE && !showFilterStrip) Color.White else VintageBrass,
                         modifier = Modifier.size(20.dp)
                     )
                 }
@@ -887,7 +1043,7 @@ fun CameraScreen(
                     .padding(horizontal = 14.dp)
                     .liquidGlass(
                         shape = RoundedCornerShape(30.dp),
-                        tintColor = Color(0xFF10141E),
+                        tintColor = VintageGlass,
                         tintAlpha = 0.36f,
                         sheenAlpha = 0.24f,
                         borderAlpha = 0.48f,
@@ -908,14 +1064,14 @@ fun CameraScreen(
                     CaptureMode.entries.forEach { mode ->
                         val selected = captureMode == mode
                         val textColor by animateColorAsState(
-                            targetValue = if (selected) Color(0xFFFFD60A) else Color.White.copy(alpha = 0.70f),
+                            targetValue = if (selected) VintageBrass else Color.White.copy(alpha = 0.70f),
                             label = "modeColor"
                         )
                         Box(
                             modifier = Modifier
                                 .liquidGlass(
                                     shape = RoundedCornerShape(14.dp),
-                                    tintColor = if (selected) Color(0xFFFFD60A) else Color.Transparent,
+                                    tintColor = if (selected) VintageBrass else Color.Transparent,
                                     tintAlpha = if (selected) 0.18f else 0f,
                                     sheenAlpha = if (selected) 0.22f else 0f,
                                     borderAlpha = if (selected) 0.58f else 0f
@@ -964,9 +1120,9 @@ fun CameraScreen(
                         onClick = { showEditorSheet = true },
                         modifier = Modifier
                             .size(46.dp)
-                            .liquidGlassCircle(tintAlpha = 0.28f, sheenAlpha = 0.26f, borderAlpha = 0.58f, accentGlow = Color(0xFFFFD60A))
+                            .liquidGlassCircle(tintAlpha = 0.28f, sheenAlpha = 0.26f, borderAlpha = 0.58f, accentGlow = VintageBrass)
                     ) {
-                        Icon(Icons.Default.Tune, contentDescription = "Edit GPS Card", tint = Color(0xFFFFD60A))
+                        Icon(Icons.Default.Tune, contentDescription = "Edit GPS Card", tint = VintageBrass)
                     }
 
                     Box(
@@ -974,10 +1130,10 @@ fun CameraScreen(
                             .size(76.dp)
                             .scale(shutterScale)
                             .liquidGlassCircle(
-                                tintAlpha = 0.14f,
+                                tintAlpha = 0.22f,
                                 sheenAlpha = 0.30f,
                                 borderAlpha = 0.88f,
-                                accentGlow = if (captureMode == CaptureMode.VIDEO) Color(0xFFFF453A) else Color.White
+                                accentGlow = if (captureMode == CaptureMode.VIDEO) VintageCrimson else VintageBrass
                             )
                             .clickable {
                                 if (countdownRemaining > 0) {
@@ -1010,10 +1166,10 @@ fun CameraScreen(
                     ) {
                         val innerColor by animateColorAsState(
                             targetValue = when (captureMode) {
-                                CaptureMode.VIDEO -> Color(0xFFFF3B30)
-                                CaptureMode.NIGHT -> Color(0xFF64D2FF)
-                                CaptureMode.HI_RES -> Color(0xFFFFD60A)
-                                else -> Color.White
+                                CaptureMode.VIDEO -> VintageCrimson
+                                CaptureMode.NIGHT -> VintageTeal
+                                CaptureMode.HI_RES -> VintageBrass
+                                else -> VintageIvory
                             },
                             label = "shutterInnerColor"
                         )
@@ -1029,14 +1185,14 @@ fun CameraScreen(
                                 tintAlpha = if (overlayConfig.blurEnabled) 0.36f else 0.24f,
                                 sheenAlpha = 0.24f,
                                 borderAlpha = if (overlayConfig.blurEnabled) 0.72f else 0.36f,
-                                accentGlow = if (overlayConfig.blurEnabled) Color(0xFF64D2FF) else null
+                                accentGlow = if (overlayConfig.blurEnabled) VintageTeal else null
                             )
                             .clickable { updateOverlay(overlayConfig.copy(blurEnabled = !overlayConfig.blurEnabled)) },
                         contentAlignment = Alignment.Center
                     ) {
                         Text(
                             text = if (overlayConfig.blurEnabled) "BLUR\nON" else "BLUR\nOFF",
-                            color = if (overlayConfig.blurEnabled) Color(0xFF64D2FF) else Color.White.copy(alpha = 0.85f),
+                            color = if (overlayConfig.blurEnabled) VintageTeal else Color.White.copy(alpha = 0.85f),
                             fontSize = 8.5.sp,
                             lineHeight = 9.5.sp,
                             fontWeight = FontWeight.Bold
@@ -1132,7 +1288,7 @@ private fun InfoGlassPill(text: String, tint: Color) {
     Box(
         modifier = Modifier
             .padding(top = 6.dp)
-            .liquidGlass(shape = RoundedCornerShape(16.dp), tintColor = Color(0xFF10141E), tintAlpha = 0.50f, sheenAlpha = 0.22f, borderAlpha = 0.44f)
+            .liquidGlass(shape = RoundedCornerShape(16.dp), tintColor = VintageGlass, tintAlpha = 0.50f, sheenAlpha = 0.22f, borderAlpha = 0.44f)
             .padding(horizontal = 12.dp, vertical = 4.dp)
     ) {
         Text(text, color = tint, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
@@ -1146,7 +1302,7 @@ private fun TopGlassChip(
     onClick: () -> Unit
 ) {
     val bgColor by animateColorAsState(
-        targetValue = if (highlighted) Color(0xFFFFD60A) else Color.White,
+        targetValue = if (highlighted) VintageBrass else Color.White,
         label = "chipTint"
     )
     val textColor by animateColorAsState(

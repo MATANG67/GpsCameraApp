@@ -1,6 +1,5 @@
 package com.me.gpscam.ui.components
 
-import android.os.Build
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
@@ -14,8 +13,6 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.BlurredEdgeTreatment
-import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
@@ -193,9 +190,10 @@ fun LiquidGlassCard(
         )
     )
 
+    val vintageIvory = Color(0xFFF5ECE0)
     Box(
         modifier = modifier
-            .fillMaxWidth(config.boxWidthFraction.coerceIn(0.45f, 0.98f))
+            .fillMaxWidth(config.boxWidthFraction.coerceIn(0.42f, 0.96f))
             .clip(shape)
             .then(
                 if (config.borderWidthDp > 0.05f && bAlpha > 0.01f) {
@@ -205,27 +203,31 @@ fun LiquidGlassCard(
                 }
             )
     ) {
-        val backdropBlurMod = if (config.blurEnabled && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            Modifier.blur(
-                radius = config.blurRadiusDp.coerceIn(0f, 60f).dp,
-                edgeTreatment = BlurredEdgeTreatment.Rectangle
-            )
-        } else Modifier
-
+        // Lightweight multi-layer frosted diffusion (avoids wasteful live blur over SurfaceView at 4K60/selfie)
         Box(
             modifier = Modifier
                 .matchParentSize()
-                .then(backdropBlurMod)
                 .background(fillColor)
                 .drawBehind {
                     if (config.blurEnabled) {
+                        val frost = (config.blurRadiusDp / 60f).coerceIn(0.32f, 1f)
                         drawRect(
                             brush = Brush.verticalGradient(
                                 colors = listOf(
-                                    Color.White.copy(alpha = 0.16f),
-                                    Color.White.copy(alpha = 0.06f),
-                                    Color.White.copy(alpha = 0.12f)
+                                    vintageIvory.copy(alpha = 0.24f * frost),
+                                    vintageIvory.copy(alpha = 0.10f * frost),
+                                    vintageIvory.copy(alpha = 0.19f * frost)
                                 )
+                            )
+                        )
+                        drawRect(
+                            brush = Brush.radialGradient(
+                                colors = listOf(
+                                    vintageIvory.copy(alpha = 0.16f * frost),
+                                    Color.Transparent
+                                ),
+                                center = Offset(size.width * 0.22f, size.height * 0.18f),
+                                radius = size.maxDimension * 0.95f
                             )
                         )
                     }
@@ -233,10 +235,10 @@ fun LiquidGlassCard(
                         drawRect(
                             brush = Brush.linearGradient(
                                 colorStops = arrayOf(
-                                    0.0f to Color.White.copy(alpha = sheenAlpha),
-                                    0.32f to Color.White.copy(alpha = sheenAlpha * 0.22f),
+                                    0.0f to vintageIvory.copy(alpha = sheenAlpha),
+                                    0.32f to vintageIvory.copy(alpha = sheenAlpha * 0.22f),
                                     0.70f to Color.Transparent,
-                                    1.0f to Color.White.copy(alpha = sheenAlpha * 0.28f)
+                                    1.0f to Color(0xFFE6C068).copy(alpha = sheenAlpha * 0.22f)
                                 ),
                                 start = Offset.Zero,
                                 end = Offset(size.width, size.height)

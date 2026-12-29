@@ -185,12 +185,24 @@ data class HistogramData(
     val blue: FloatArray = FloatArray(48)
 )
 
+data class TrackedSubject(
+    val normX: Float,
+    val normY: Float,
+    val boxSizeNorm: Float = 0.16f,
+    val confidence: Float = 1f,
+    val isSearching: Boolean = false,
+    val label: String = "TRACKING"
+)
+
 data class CameraCapabilities(
     val supportedResolutions: List<VideoResolution> = listOf(VideoResolution.FHD_1080P),
     val supportedFps: List<TargetFps> = listOf(TargetFps.FPS_30),
     val exactFpsRanges: Map<TargetFps, Range<Int>> = emptyMap(),
+    val supportedFpsByResolution: Map<VideoResolution, List<TargetFps>> = emptyMap(),
+    val exactFpsRangesByResolution: Map<VideoResolution, Map<TargetFps, Range<Int>>> = emptyMap(),
     val supportsOis: Boolean = false,
     val supportsEis: Boolean = false,
+    val supportsHwFaceDetect: Boolean = false,
     val maxPhotoSizeLabel: String = "",
     val isoRange: IntRange = 100..3200,
     val exposureTimeRangeNs: LongRange = 250_000L..1_000_000_000L,
@@ -201,7 +213,13 @@ data class CameraCapabilities(
     val minZoomRatio: Float = 1f,
     val backLenses: List<CameraLens> = emptyList(),
     val hardwareSummary: String = ""
-)
+) {
+    fun fpsFor(resolution: VideoResolution): List<TargetFps> =
+        supportedFpsByResolution[resolution]?.takeIf { it.isNotEmpty() } ?: supportedFps
+
+    fun exactRangeFor(resolution: VideoResolution, fps: TargetFps): Range<Int>? =
+        exactFpsRangesByResolution[resolution]?.get(fps) ?: exactFpsRanges[fps]
+}
 
 data class ProSettings(
     val enabled: Boolean = false,

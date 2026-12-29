@@ -103,7 +103,7 @@ fun ProControlBar(
                     )
                     Text(
                         text = if (pro.autoIso) "AUTO" else "${pro.iso}",
-                        color = Color(0xFFFFD60A),
+                        color = Color(0xFFE6C068),
                         fontSize = 11.sp,
                         fontWeight = FontWeight.Bold
                     )
@@ -130,7 +130,7 @@ fun ProControlBar(
                     )
                     Text(
                         text = pro.shutterLabel(),
-                        color = Color(0xFFFFD60A),
+                        color = Color(0xFFE6C068),
                         fontSize = 11.sp,
                         fontWeight = FontWeight.Bold
                     )
@@ -152,7 +152,7 @@ fun ProControlBar(
                     )
                     Text(
                         text = if (pro.autoFocus) "AF" else String.format("%.1fd", pro.focusDistance),
-                        color = Color(0xFFFFD60A),
+                        color = Color(0xFFE6C068),
                         fontSize = 11.sp,
                         fontWeight = FontWeight.Bold
                     )
@@ -170,7 +170,7 @@ fun ProControlBar(
                             Box(
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(10.dp))
-                                    .background(if (selected) Color(0xFFFFD60A) else Color.White.copy(alpha = 0.12f))
+                                    .background(if (selected) Color(0xFFE6C068) else Color.White.copy(alpha = 0.12f))
                                     .clickable { onChange(pro.copy(whiteBalance = opt)) }
                                     .padding(horizontal = 10.dp, vertical = 5.dp)
                             ) {
@@ -201,7 +201,7 @@ fun ProControlBar(
                     val evValue = pro.evIndex * capabilities.evStep
                     Text(
                         text = String.format("%+.1f", evValue),
-                        color = Color(0xFFFFD60A),
+                        color = Color(0xFFE6C068),
                         fontSize = 11.sp,
                         fontWeight = FontWeight.Bold
                     )
@@ -236,7 +236,7 @@ fun ProControlBar(
                 ) {
                     Text(
                         text = tab.label,
-                        color = if (active) Color(0xFFFFD60A) else Color.White.copy(alpha = 0.72f),
+                        color = if (active) Color(0xFFE6C068) else Color.White.copy(alpha = 0.72f),
                         fontSize = 10.sp,
                         fontWeight = FontWeight.Bold
                     )
@@ -257,7 +257,7 @@ private fun AutoChip(active: Boolean, onClick: () -> Unit) {
     Box(
         modifier = Modifier
             .clip(RoundedCornerShape(8.dp))
-            .background(if (active) Color(0xFFFFD60A) else Color.White.copy(alpha = 0.14f))
+            .background(if (active) Color(0xFFE6C068) else Color.White.copy(alpha = 0.14f))
             .clickable(onClick = onClick)
             .padding(horizontal = 8.dp, vertical = 4.dp)
     ) {
@@ -272,7 +272,7 @@ private fun AutoChip(active: Boolean, onClick: () -> Unit) {
 
 @Composable
 private fun proSliderColors() = SliderDefaults.colors(
-    thumbColor = Color(0xFFFFD60A),
-    activeTrackColor = Color(0xFFFFD60A),
+    thumbColor = Color(0xFFE6C068),
+    activeTrackColor = Color(0xFFE6C068),
     inactiveTrackColor = Color.White.copy(alpha = 0.25f)
 )

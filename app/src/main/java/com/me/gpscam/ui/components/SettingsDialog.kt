@@ -94,7 +94,7 @@ fun SettingsDialog(
                             .fillMaxWidth()
                             .liquidGlass(
                                 shape = RoundedCornerShape(14.dp),
-                                tintColor = Color(0xFFFFD60A),
+                                tintColor = Color(0xFFE6C068),
                                 tintAlpha = 0.08f,
                                 sheenAlpha = 0.12f,
                                 borderAlpha = 0.28f
@@ -103,7 +103,7 @@ fun SettingsDialog(
                     ) {
                         Text(
                             text = hardwareSummary,
-                            color = Color(0xFFFFD60A).copy(alpha = 0.95f),
+                            color = Color(0xFFE6C068).copy(alpha = 0.95f),
                             fontSize = 10.5.sp,
                             lineHeight = 14.sp
                         )
@@ -129,7 +129,7 @@ fun SettingsDialog(
                             modifier = Modifier
                                 .liquidGlass(
                                     shape = RoundedCornerShape(12.dp),
-                                    tintColor = if (active) Color(0xFFFFD60A) else Color.White,
+                                    tintColor = if (active) Color(0xFFE6C068) else Color.White,
                                     tintAlpha = if (active) 0.88f else 0.10f,
                                     sheenAlpha = 0.18f,
                                     borderAlpha = if (active) 0.7f else 0.28f
@@ -166,7 +166,7 @@ fun SettingsDialog(
                             modifier = Modifier
                                 .liquidGlass(
                                     shape = RoundedCornerShape(12.dp),
-                                    tintColor = if (active) Color(0xFFFFD60A) else Color.White,
+                                    tintColor = if (active) Color(0xFFE6C068) else Color.White,
                                     tintAlpha = if (active) 0.88f else 0.10f,
                                     sheenAlpha = 0.18f,
                                     borderAlpha = if (active) 0.7f else 0.28f
@@ -187,7 +187,7 @@ fun SettingsDialog(
                     }
                 }
 
-                SettingSwitch("Auto Tracking & AF Lock (Video)", autoTrackingEnabled, onToggleAutoTracking)
+                SettingSwitch("Auto Tracking & AF Lock (Photo & Video)", autoTrackingEnabled, onToggleAutoTracking)
                 SettingSwitch("Selfie Helper (Auto-Size Box)", selfieHelperEnabled, onToggleSelfieHelper)
                 SettingSwitch("Histogram in Pro Mode", showHistogram, onToggleHistogram)
                 SettingSwitch("Record Video Audio", recordAudio, onToggleAudio)
@@ -200,7 +200,7 @@ fun SettingsDialog(
                     label = { Text("Google Maps Geocoding API Key") },
                     placeholder = { Text("Optional — uses GPS Geocoder if blank") },
                     colors = OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = Color(0xFFFFD60A),
+                        focusedBorderColor = Color(0xFFE6C068),
                         unfocusedBorderColor = Color.White.copy(alpha = 0.3f),
                         focusedTextColor = Color.White,
                         unfocusedTextColor = Color.White
@@ -247,7 +247,7 @@ fun SettingsDialog(
                     onDismiss()
                 },
                 colors = ButtonDefaults.buttonColors(
-                    containerColor = Color(0xFFFFD60A),
+                    containerColor = Color(0xFFE6C068),
                     contentColor = Color.Black
                 )
             ) {
@@ -278,7 +278,7 @@ private fun SettingSwitch(label: String, checked: Boolean, onChange: (Boolean) -
             onCheckedChange = onChange,
             colors = SwitchDefaults.colors(
                 checkedThumbColor = Color.Black,
-                checkedTrackColor = Color(0xFFFFD60A)
+                checkedTrackColor = Color(0xFFE6C068)
             )
         )
     }

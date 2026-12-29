@@ -250,5 +250,20 @@ val DefaultOverlayPresets: List<OverlayPreset> = listOf(
             cornerRadiusDp = 2f,
             textShadowEnabled = true
         )
+    },
+    OverlayPreset("Vintage Brass") {
+        it.copy(
+            blockColorArgb = Color.rgb(26, 21, 17),
+            blockOpacity = 0.44f,
+            textColorArgb = Color.rgb(245, 236, 224),
+            textOpacity = 0.98f,
+            borderColorArgb = Color.rgb(230, 192, 104),
+            borderOpacity = 0.62f,
+            borderWidthDp = 1.3f,
+            sheenOpacity = 0.22f,
+            cornerRadiusDp = 14f,
+            fontFamily = OverlayFontFamily.SERIF,
+            textShadowEnabled = true
+        )
     }
 )

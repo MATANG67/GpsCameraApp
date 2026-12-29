@@ -13,17 +13,23 @@ import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.PorterDuff
 import android.graphics.RadialGradient
+import android.graphics.Rect
 import android.graphics.Shader
 import android.graphics.SurfaceTexture
+import android.hardware.camera2.CameraCaptureSession
 import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraManager
 import android.hardware.camera2.CaptureRequest
+import android.hardware.camera2.CaptureResult
+import android.hardware.camera2.TotalCaptureResult
 import android.location.Location
+import android.media.CamcorderProfile
 import android.media.FaceDetector
 import android.media.MediaRecorder
 import android.net.Uri
 import android.os.Build
 import android.os.Handler
+import android.os.HandlerThread
 import android.os.Looper
 import android.provider.MediaStore
 import android.util.Range
@@ -34,7 +40,6 @@ import androidx.camera.camera2.interop.Camera2CameraInfo
 import androidx.camera.camera2.interop.Camera2Interop
 import androidx.camera.camera2.interop.CaptureRequestOptions
 import androidx.camera.camera2.interop.ExperimentalCamera2Interop
-import androidx.camera.core.AspectRatio
 import androidx.camera.core.Camera
 import androidx.camera.core.CameraEffect
 import androidx.camera.core.CameraSelector
@@ -74,6 +79,7 @@ import com.me.gpscam.model.LensType
 import com.me.gpscam.model.OverlayConfig
 import com.me.gpscam.model.ProSettings
 import com.me.gpscam.model.TargetFps
+import com.me.gpscam.model.TrackedSubject
 import com.me.gpscam.model.VideoResolution
 import com.me.gpscam.overlay.GpsCardRenderer
 import kotlinx.coroutines.CoroutineScope
@@ -90,7 +96,9 @@ import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import kotlin.math.abs
+import kotlin.math.hypot
 import kotlin.math.max
+import kotlin.math.min
 import kotlin.math.roundToInt
 
 @OptIn(ExperimentalCamera2Interop::class)
@@ -99,9 +107,11 @@ class GpsCameraController(
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val mainExecutor = ContextCompat.getMainExecutor(context)
+    private val mainHandler = Handler(Looper.getMainLooper())
     private val captureExecutor: ExecutorService = Executors.newFixedThreadPool(2)
     private val analysisExecutor: ExecutorService = Executors.newSingleThreadExecutor()
-    private val effectHandler = Handler(Looper.getMainLooper())
+    private val effectThread = HandlerThread("OverlayEffectThread").apply { start() }
+    private val effectHandler = Handler(effectThread.looper)
     private val cameraManager: CameraManager? =
         context.getSystemService(Context.CAMERA_SERVICE) as? CameraManager
 
@@ -121,19 +131,96 @@ class GpsCameraController(
     private var liveLocationData: GpsLocationData = GpsLocationData()
 
     @Volatile
-    private var lastAnalysisMs: Long = 0L
+    private var lastHistogramMs: Long = 0L
 
     @Volatile
-    private var analysisNeedsHistogram: Boolean = true
+    private var lastSwFaceMs: Long = 0L
+
+    @Volatile
+    private var lastHwFaceMs: Long = 0L
+
+    @Volatile
+    private var lastTrackFrameMs: Long = 0L
+
+    @Volatile
+    private var analysisNeedsHistogram: Boolean = false
 
     @Volatile
     private var analysisNeedsSelfieHelper: Boolean = true
+
+    @Volatile
+    private var autoTrackingActiveFlag: Boolean = true
 
     @Volatile
     private var activeLensFacing: Int = CameraSelector.LENS_FACING_BACK
 
     @Volatile
     private var activeCaptureMode: CaptureMode = CaptureMode.PHOTO
+
+    @Volatile
+    private var activeResolution: VideoResolution = VideoResolution.UHD_4K
+
+    // Hardware face detection state (zero CPU lag on 4K60 / Selfie / Group / Video)
+    @Volatile
+    private var hwFaceDetectSupported: Boolean = false
+
+    @Volatile
+    private var hwFaceDetectMode: Int = CaptureRequest.STATISTICS_FACE_DETECT_MODE_OFF
+
+    @Volatile
+    private var activeSensorArray: Rect? = null
+
+    // Debounce state for smooth non-jittery auto-box scaling
+    private var pendingScaleKey: String = ""
+    private var pendingScaleHits: Int = 0
+    private var lastAppliedScaleKey: String = ""
+
+    // Cached GPS card bitmap for 4K 60fps VideoCapture OverlayEffect
+    private data class CardCacheKey(
+        val drawW: Int,
+        val drawH: Int,
+        val config: OverlayConfig,
+        val headline: String,
+        val flag: String,
+        val address: String,
+        val lat: Double?,
+        val lon: Double?,
+        val alt: Double?,
+        val acc: Float?,
+        val formattedTime: String
+    )
+    private var cachedCardKey: CardCacheKey? = null
+    private var cachedCard: GpsCardRenderer.RenderedCard? = null
+    private var cachedTimeBucket: Long = -1L
+    private var cachedTimeText: String = ""
+    private var cachedTimeConfig: OverlayConfig? = null
+    private val cachedCardPaint = Paint(Paint.FILTER_BITMAP_FLAG)
+
+    // Reusable analysis buffers (zero per-frame allocations!)
+    private var gridW: Int = 120
+    private var gridH: Int = 90
+    private var gridLuma: IntArray = IntArray(120 * 90)
+    private var swFaceBitmap: Bitmap? = null
+    private var swFacePixels: IntArray = IntArray(0)
+    private var swFaceRotW: Int = 0
+    private var swFaceRotH: Int = 0
+
+    // Real zero-mean SAD subject auto-tracker state (accessed on analysisExecutor)
+    private val trackLock = Any()
+    @Volatile
+    private var pendingTrackView: Pair<Float, Float>? = null
+    @Volatile
+    private var trackerInitialized: Boolean = false
+    private var templatePatch: IntArray = IntArray(PATCH_SIDE * PATCH_SIDE)
+    private var templateMean: Float = 0f
+    private var trackCx: Float = 0f
+    private var trackCy: Float = 0f
+    private var trackVelX: Float = 0f
+    private var trackVelY: Float = 0f
+    private var trackLostFrames: Int = 0
+    private var trackLastAfViewX: Float = -1f
+    private var trackLastAfViewY: Float = -1f
+    private var trackLastAfMs: Long = 0L
 
     private val _capabilities = MutableStateFlow(CameraCapabilities())
     val capabilities: StateFlow<CameraCapabilities> = _capabilities.asStateFlow()
@@ -165,6 +252,9 @@ class GpsCameraController(
     private val _selfieHint = MutableStateFlow<String?>(null)
     val selfieHint: StateFlow<String?> = _selfieHint.asStateFlow()
 
+    private val _trackedSubject = MutableStateFlow<TrackedSubject?>(null)
+    val trackedSubject: StateFlow<TrackedSubject?> = _trackedSubject.asStateFlow()
+
     private var timerRunnable: Runnable? = null
     private var recordingStartMs: Long = 0L
 
@@ -173,17 +263,57 @@ class GpsCameraController(
         liveLocationData = location
     }
 
-    fun updateAnalysisFlags(needHistogram: Boolean, needSelfieHelper: Boolean) {
+    fun updateAnalysisFlags(
+        needHistogram: Boolean,
+        needSelfieHelper: Boolean,
+        autoTrackingEnabled: Boolean = autoTrackingActiveFlag
+    ) {
         analysisNeedsHistogram = needHistogram
         analysisNeedsSelfieHelper = needSelfieHelper
+        autoTrackingActiveFlag = autoTrackingEnabled
         if (!needSelfieHelper) {
+            lastAppliedScaleKey = ""
+            pendingScaleKey = ""
+            pendingScaleHits = 0
             _selfieScale.value = 1f
             _selfieHint.value = null
+        }
+        if (!autoTrackingEnabled) {
+            clearTracking()
         }
     }
 
     fun clearStatus() {
         _statusMessage.value = null
+    }
+
+    private fun applyDefaultAutoScaleForMode(lensFacing: Int, mode: CaptureMode) {
+        pendingScaleKey = ""
+        pendingScaleHits = 0
+        lastAppliedScaleKey = ""
+        if (!analysisNeedsSelfieHelper) {
+            _selfieScale.value = 1f
+            _selfieHint.value = null
+            return
+        }
+        when {
+            lensFacing == CameraSelector.LENS_FACING_FRONT -> {
+                _selfieScale.value = 0.74f
+                _selfieHint.value = "Selfie • Auto Fit"
+            }
+            mode == CaptureMode.GROUP -> {
+                _selfieScale.value = 0.74f
+                _selfieHint.value = "Group • Wide Compact"
+            }
+            mode == CaptureMode.VIDEO -> {
+                _selfieScale.value = 0.78f
+                _selfieHint.value = "Video • Auto Fit"
+            }
+            else -> {
+                _selfieScale.value = 1f
+                _selfieHint.value = null
+            }
+        }
     }
 
     fun bind(
@@ -201,15 +331,23 @@ class GpsCameraController(
         flashOption: FlashOption,
         proSettings: ProSettings
     ) {
+        val lensChanged = lensFacing != activeLensFacing
         currentPreviewView = previewView
         activeLensFacing = lensFacing
+        activeCaptureMode = mode
+        autoTrackingActiveFlag = autoTrackingEnabled
+
+        if (lensChanged || !autoTrackingEnabled) {
+            clearTracking()
+        }
+        applyDefaultAutoScaleForMode(lensFacing, mode)
 
         val providerFuture = ProcessCameraProvider.getInstance(context)
         providerFuture.addListener({
             val provider = providerFuture.get()
             val backLenses = discoverBackLenses(provider)
 
-            // In Group (panorama) mode, auto-prefer Ultra-Wide lens if no specific lens was forced
+            // In Group mode, auto-prefer Ultra-Wide lens if no specific lens was forced
             val resolvedLens = if (lensFacing == CameraSelector.LENS_FACING_BACK) {
                 when {
                     selectedLens != null && backLenses.any { it.cameraId == selectedLens.cameraId && it.label == selectedLens.label } ->
@@ -229,9 +367,11 @@ class GpsCameraController(
             val caps = queryCapabilities(provider, selector, lensFacing, backLenses)
             _capabilities.value = caps
 
-            val effectiveFps = pickBestFps(targetFps, caps.supportedFps)
-            val exactFpsRange = caps.exactFpsRanges[effectiveFps]
             val effectiveRes = pickBestResolution(resolution, caps.supportedResolutions)
+            activeResolution = effectiveRes
+            val resSupportedFps = caps.fpsFor(effectiveRes)
+            val effectiveFps = pickBestFps(targetFps, resSupportedFps)
+            val exactFpsRange = caps.exactRangeFor(effectiveRes, effectiveFps)
 
             val aspectStrategy = when (aspectRatio) {
                 AspectRatioOption.RATIO_16_9, AspectRatioOption.RATIO_9_16 ->
@@ -330,37 +470,28 @@ class GpsCameraController(
             val vidCapture = videoBuilder.build()
             videoCapture = vidCapture
 
-            // Lightweight throttled analyzer for Live Pro Histogram + Selfie Helper
+            // Ultra-lightweight native YUV_420_888 analyzer (zero HAL RGBA conversion lag!)
+            // Drives Live Histogram, real ZSAD subject auto-tracking, and SW face detect fallback.
             val imageAnalysis = ImageAnalysis.Builder()
                 .setResolutionSelector(
                     ResolutionSelector.Builder()
-                        .setResolutionStrategy(ResolutionStrategy(Size(160, 120), ResolutionStrategy.FALLBACK_RULE_CLOSEST_HIGHER_THEN_LOWER))
+                        .setResolutionStrategy(ResolutionStrategy(Size(320, 240), ResolutionStrategy.FALLBACK_RULE_CLOSEST_LOWER_THEN_HIGHER))
                         .build()
                 )
                 .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
-                .setOutputImageFormat(ImageAnalysis.OUTPUT_IMAGE_FORMAT_RGBA_8888)
+                .setOutputImageFormat(ImageAnalysis.OUTPUT_IMAGE_FORMAT_YUV_420_888)
                 .build()
             imageAnalysis.setAnalyzer(analysisExecutor) { proxy ->
                 processAnalysisFrame(proxy)
             }
 
             overlayEffect?.close()
-            val videoOverlayEffect = createVideoOverlayEffect()
+            clearCardCache()
+            val isVideo = mode == CaptureMode.VIDEO
+            val videoOverlayEffect = if (isVideo) createVideoOverlayEffect() else null
             overlayEffect = videoOverlayEffect
 
-            val isVideo = mode == CaptureMode.VIDEO
-            val groupBuilder = UseCaseGroup.Builder().addUseCase(preview)
-            if (isVideo) {
-                groupBuilder.addUseCase(vidCapture)
-                groupBuilder.addEffect(videoOverlayEffect)
-            } else {
-                groupBuilder.addUseCase(imgCapture)
-                groupBuilder.addUseCase(imageAnalysis)
-            }
-
-            try {
-                provider.unbindAll()
-                val camera = provider.bindToLifecycle(lifecycleOwner, selector, groupBuilder.build())
+            fun finishBind(camera: Camera) {
                 activeCamera = camera
                 activeBackCameraId = if (lensFacing == CameraSelector.LENS_FACING_BACK) {
                     Camera2CameraInfo.from(camera.cameraInfo).cameraId
@@ -373,144 +504,586 @@ class GpsCameraController(
                 }
 
                 camera.cameraControl.enableTorch(flashOption == FlashOption.TORCH)
-                applyProSettings(proSettings, oisEnabled && caps.supportsOis, eisEnabled && caps.supportsEis, effectiveFps, mode)
-            } catch (e: Exception) {
-                // Retry cleanly without OverlayEffect / ImageAnalysis so high-res & 8K/4K60 always bind
+                applyProSettings(
+                    pro = proSettings,
+                    ois = oisEnabled && caps.supportsOis,
+                    eis = eisEnabled && caps.supportsEis,
+                    fps = effectiveFps,
+                    mode = mode
+                )
+            }
+
+            // Tiered binding: keep full functionality where supported, gracefully degrade only if HAL rejects stream combo
+            val attempts: List<Pair<String, () -> UseCaseGroup>> = if (isVideo) {
+                listOf(
+                    "full" to {
+                        UseCaseGroup.Builder()
+                            .addUseCase(preview)
+                            .addUseCase(vidCapture)
+                            .addUseCase(imageAnalysis)
+                            .apply { if (videoOverlayEffect != null) addEffect(videoOverlayEffect) }
+                            .build()
+                    },
+                    "overlay" to {
+                        UseCaseGroup.Builder()
+                            .addUseCase(preview)
+                            .addUseCase(vidCapture)
+                            .apply { if (videoOverlayEffect != null) addEffect(videoOverlayEffect) }
+                            .build()
+                    },
+                    "analysis" to {
+                        UseCaseGroup.Builder()
+                            .addUseCase(preview)
+                            .addUseCase(vidCapture)
+                            .addUseCase(imageAnalysis)
+                            .build()
+                    },
+                    "clean" to {
+                        UseCaseGroup.Builder()
+                            .addUseCase(preview)
+                            .addUseCase(vidCapture)
+                            .build()
+                    }
+                )
+            } else {
+                listOf(
+                    "full" to {
+                        UseCaseGroup.Builder()
+                            .addUseCase(preview)
+                            .addUseCase(imgCapture)
+                            .addUseCase(imageAnalysis)
+                            .build()
+                    },
+                    "clean" to {
+                        UseCaseGroup.Builder()
+                            .addUseCase(preview)
+                            .addUseCase(imgCapture)
+                            .build()
+                    }
+                )
+            }
+
+            var bound = false
+            var lastErr: Exception? = null
+            for ((tier, buildGroup) in attempts) {
                 try {
                     provider.unbindAll()
-                    val cleanGroup = UseCaseGroup.Builder()
-                        .addUseCase(preview)
-                        .addUseCase(if (isVideo) vidCapture else imgCapture)
-                        .build()
-                    val camera = provider.bindToLifecycle(lifecycleOwner, selector, cleanGroup)
-                    activeCamera = camera
-                    if (resolvedLens != null && resolvedLens.isLogicalZoom) {
-                        setZoomRatio(resolvedLens.targetZoomRatio)
+                    val camera = provider.bindToLifecycle(lifecycleOwner, selector, buildGroup())
+                    finishBind(camera)
+                    bound = true
+                    if (isVideo && (tier == "analysis" || tier == "clean")) {
+                        _statusMessage.value = "${effectiveRes.shortLabel} ${effectiveFps.label}fps • Performance mode"
                     }
-                    if (isVideo) _statusMessage.value = "${effectiveRes.shortLabel} ${effectiveFps.label}fps active"
-                } catch (ex: Exception) {
-                    _statusMessage.value = "Compatible mode: ${ex.message?.take(40)}"
+                    break
+                } catch (e: Exception) {
+                    lastErr = e
                 }
+            }
+            if (!bound) {
+                _statusMessage.value = "Compatible mode: ${lastErr?.message?.take(40) ?: "bind failed"}"
             }
         }, mainExecutor)
     }
 
     private fun processAnalysisFrame(proxy: ImageProxy) {
         val now = System.currentTimeMillis()
-        if (now - lastAnalysisMs < 420L || (!analysisNeedsHistogram && !analysisNeedsSelfieHelper)) {
+        val hasPendingTrack = pendingTrackView != null
+        val wantTrack = autoTrackingActiveFlag && (hasPendingTrack || trackerInitialized)
+        val doTrack = wantTrack && (hasPendingTrack || (now - lastTrackFrameMs >= 110L))
+        val doHist = analysisNeedsHistogram && (now - lastHistogramMs >= 460L)
+        val shouldAutoAdjust = analysisNeedsSelfieHelper && (
+            activeLensFacing == CameraSelector.LENS_FACING_FRONT ||
+                activeCaptureMode == CaptureMode.GROUP ||
+                activeCaptureMode == CaptureMode.VIDEO
+            )
+        val doSwFace = shouldAutoAdjust && !hwFaceDetectSupported && (now - lastSwFaceMs >= 520L)
+
+        if (!doTrack && !doHist && !doSwFace) {
             proxy.close()
             return
         }
-        lastAnalysisMs = now
 
         try {
-            val plane = proxy.planes.firstOrNull() ?: return
-            val buffer = plane.buffer
+            val yPlane = proxy.planes.getOrNull(0) ?: return
             val w = proxy.width
             val h = proxy.height
             if (w <= 0 || h <= 0) return
 
-            val bytes = ByteArray(buffer.remaining())
-            buffer.get(bytes)
+            // Downsample Y plane row-by-row respecting rowStride & pixelStride into reused gridLuma
+            val targetGw = min(120, w)
+            val targetGh = min(90, h)
+            if (gridW != targetGw || gridH != targetGh || gridLuma.size != targetGw * targetGh) {
+                gridW = targetGw
+                gridH = targetGh
+                gridLuma = IntArray(targetGw * targetGh)
+            }
+            val yBuf = yPlane.buffer
+            val yRowStride = yPlane.rowStride
+            val yPixStride = yPlane.pixelStride
+            val yLimit = yBuf.limit()
+            val gw = gridW
+            val gh = gridH
 
-            if (analysisNeedsHistogram) {
-                val bins = 48
-                val r = FloatArray(bins)
-                val g = FloatArray(bins)
-                val b = FloatArray(bins)
-                val l = FloatArray(bins)
-                val step = max(1, (w * h) / 2400)
-                var i = 0
-                val pixelCount = w * h
-                while (i < pixelCount) {
-                    val idx = i * 4
-                    if (idx + 2 < bytes.size) {
-                        val rv = bytes[idx].toInt() and 0xFF
-                        val gv = bytes[idx + 1].toInt() and 0xFF
-                        val bv = bytes[idx + 2].toInt() and 0xFF
-                        val lv = (0.299f * rv + 0.587f * gv + 0.114f * bv).toInt().coerceIn(0, 255)
-                        r[(rv * bins / 256).coerceIn(0, bins - 1)] += 1f
-                        g[(gv * bins / 256).coerceIn(0, bins - 1)] += 1f
-                        b[(bv * bins / 256).coerceIn(0, bins - 1)] += 1f
-                        l[(lv * bins / 256).coerceIn(0, bins - 1)] += 1f
-                    }
-                    i += step
+            for (gy in 0 until gh) {
+                val srcY = (gy * h) / gh
+                val rowBase = srcY * yRowStride
+                val outBase = gy * gw
+                for (gx in 0 until gw) {
+                    val srcX = (gx * w) / gw
+                    val pos = rowBase + srcX * yPixStride
+                    gridLuma[outBase + gx] = if (pos in 0 until yLimit) yBuf.get(pos).toInt() and 0xFF else 0
                 }
-                val maxVal = listOf(r.maxOrNull() ?: 1f, g.maxOrNull() ?: 1f, b.maxOrNull() ?: 1f, l.maxOrNull() ?: 1f).maxOrNull()?.coerceAtLeast(1f) ?: 1f
-                for (k in 0 until bins) {
-                    r[k] /= maxVal
-                    g[k] /= maxVal
-                    b[k] /= maxVal
-                    l[k] /= maxVal
-                }
-                _histogram.value = HistogramData(l, r, g, b)
             }
 
-            val shouldAutoAdjust = analysisNeedsSelfieHelper && (
-                activeLensFacing == CameraSelector.LENS_FACING_FRONT ||
-                    activeCaptureMode == CaptureMode.GROUP ||
-                    activeCaptureMode == CaptureMode.VIDEO
-                )
-            if (shouldAutoAdjust) {
-                val argbBmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
-                buffer.rewind()
-                argbBmp.copyPixelsFromBuffer(buffer)
-                val rgb565 = argbBmp.copy(Bitmap.Config.RGB_565, false)
-                argbBmp.recycle()
+            val rot = ((proxy.imageInfo.rotationDegrees % 360) + 360) % 360
+            val isFront = activeLensFacing == CameraSelector.LENS_FACING_FRONT
 
-                val rotated = if (proxy.imageInfo.rotationDegrees != 0) {
-                    val m = Matrix().apply { postRotate(proxy.imageInfo.rotationDegrees.toFloat()) }
-                    Bitmap.createBitmap(rgb565, 0, 0, rgb565.width, rgb565.height, m, false).also { rgb565.recycle() }
-                } else rgb565
+            if (doTrack) {
+                lastTrackFrameMs = now
+                updateSubjectTracker(gw, gh, rot, isFront, now)
+            }
 
-                val faces = arrayOfNulls<FaceDetector.Face>(6)
-                val detector = FaceDetector(rotated.width, rotated.height, 6)
-                val count = detector.findFaces(rotated, faces)
-                val largestEyeDist = faces.filterNotNull().maxOfOrNull { it.eyesDistance() } ?: 0f
-                val faceRatio = if (rotated.width > 0) largestEyeDist / rotated.width else 0f
-                rotated.recycle()
+            if (doHist) {
+                lastHistogramMs = now
+                computeYuvHistogram(proxy, w, h, gw, gh)
+            }
 
-                val modeTag = when (activeCaptureMode) {
-                    CaptureMode.GROUP -> "Group"
-                    CaptureMode.VIDEO -> "Video"
-                    else -> "Selfie"
-                }
-
-                when {
-                    count >= 3 -> {
-                        _selfieScale.value = 0.72f
-                        _selfieHint.value = "$modeTag ($count) • Compact box"
-                    }
-                    count == 2 -> {
-                        _selfieScale.value = 0.86f
-                        _selfieHint.value = "$modeTag (2) • Scaled box"
-                    }
-                    count == 1 && faceRatio >= 0.24f -> {
-                        _selfieScale.value = 1.15f
-                        _selfieHint.value = "Close $modeTag • Large box"
-                    }
-                    count == 1 -> {
-                        _selfieScale.value = 1.0f
-                        _selfieHint.value = "$modeTag • Standard box"
-                    }
-                    activeCaptureMode == CaptureMode.GROUP -> {
-                        _selfieScale.value = 0.84f
-                        _selfieHint.value = "Group • Wide compact box"
-                    }
-                    else -> {
-                        _selfieScale.value = 1.0f
-                        _selfieHint.value = null
-                    }
-                }
-            } else {
-                _selfieScale.value = 1.0f
-                _selfieHint.value = null
+            if (doSwFace) {
+                lastSwFaceMs = now
+                runSoftwareFaceFallback(gw, gh, rot)
             }
         } catch (_: Exception) {
             // Safe ignore transient analysis failure
         } finally {
             proxy.close()
         }
+    }
+
+    private fun computeYuvHistogram(proxy: ImageProxy, w: Int, h: Int, gw: Int, gh: Int) {
+        val bins = 48
+        val r = FloatArray(bins)
+        val g = FloatArray(bins)
+        val b = FloatArray(bins)
+        val l = FloatArray(bins)
+
+        val uPlane = proxy.planes.getOrNull(1)
+        val vPlane = proxy.planes.getOrNull(2)
+        val uBuf = uPlane?.buffer
+        val vBuf = vPlane?.buffer
+        val uRow = uPlane?.rowStride ?: 0
+        val uPix = uPlane?.pixelStride ?: 1
+        val vRow = vPlane?.rowStride ?: 0
+        val vPix = vPlane?.pixelStride ?: 1
+        val uLimit = uBuf?.limit() ?: 0
+        val vLimit = vBuf?.limit() ?: 0
+
+        for (gy in 0 until gh step 2) {
+            val srcY = (gy * h) / gh
+            val uvY = srcY / 2
+            for (gx in 0 until gw step 2) {
+                val lv = gridLuma[gy * gw + gx]
+                l[(lv * bins / 256).coerceIn(0, bins - 1)] += 1f
+                if (uBuf != null && vBuf != null) {
+                    val srcX = (gx * w) / gw
+                    val uvX = srcX / 2
+                    val uPos = uvY * uRow + uvX * uPix
+                    val vPos = uvY * vRow + uvX * vPix
+                    val uVal = if (uPos in 0 until uLimit) (uBuf.get(uPos).toInt() and 0xFF) - 128 else 0
+                    val vVal = if (vPos in 0 until vLimit) (vBuf.get(vPos).toInt() and 0xFF) - 128 else 0
+                    val rv = (lv + (1.402f * vVal)).toInt().coerceIn(0, 255)
+                    val gv = (lv - (0.344136f * uVal) - (0.714136f * vVal)).toInt().coerceIn(0, 255)
+                    val bv = (lv + (1.772f * uVal)).toInt().coerceIn(0, 255)
+                    r[(rv * bins / 256).coerceIn(0, bins - 1)] += 1f
+                    g[(gv * bins / 256).coerceIn(0, bins - 1)] += 1f
+                    b[(bv * bins / 256).coerceIn(0, bins - 1)] += 1f
+                } else {
+                    val idx = (lv * bins / 256).coerceIn(0, bins - 1)
+                    r[idx] += 1f; g[idx] += 1f; b[idx] += 1f
+                }
+            }
+        }
+        val maxVal = listOf(
+            r.maxOrNull() ?: 1f,
+            g.maxOrNull() ?: 1f,
+            b.maxOrNull() ?: 1f,
+            l.maxOrNull() ?: 1f
+        ).maxOrNull()?.coerceAtLeast(1f) ?: 1f
+        for (k in 0 until bins) {
+            r[k] /= maxVal; g[k] /= maxVal; b[k] /= maxVal; l[k] /= maxVal
+        }
+        _histogram.value = HistogramData(l, r, g, b)
+    }
+
+    private fun runSoftwareFaceFallback(gw: Int, gh: Int, rot: Int) {
+        val rotW = (if (rot == 90 || rot == 270) gh else gw) and 1.inv()
+        val rotH = (if (rot == 90 || rot == 270) gw else gh) and 1.inv()
+        if (rotW < 16 || rotH < 16) return
+
+        if (swFaceBitmap == null || swFaceRotW != rotW || swFaceRotH != rotH) {
+            swFaceBitmap?.recycle()
+            swFaceRotW = rotW
+            swFaceRotH = rotH
+            swFaceBitmap = Bitmap.createBitmap(rotW, rotH, Bitmap.Config.RGB_565)
+            swFacePixels = IntArray(rotW * rotH)
+        }
+        val bmp = swFaceBitmap ?: return
+        val px = swFacePixels
+        for (dy in 0 until rotH) {
+            for (dx in 0 until rotW) {
+                val (sx, sy) = when (rot) {
+                    90 -> dy to (gh - 1 - dx)
+                    180 -> (gw - 1 - dx) to (gh - 1 - dy)
+                    270 -> (gw - 1 - dy) to dx
+                    else -> dx to dy
+                }
+                val c = gridLuma[sy.coerceIn(0, gh - 1) * gw + sx.coerceIn(0, gw - 1)]
+                px[dy * rotW + dx] = (0xFF shl 24) or (c shl 16) or (c shl 8) or c
+            }
+        }
+        bmp.setPixels(px, 0, rotW, 0, 0, rotW, rotH)
+
+        val faces = arrayOfNulls<FaceDetector.Face>(6)
+        val detector = FaceDetector(rotW, rotH, 6)
+        val count = detector.findFaces(bmp, faces)
+        val largestEyeDist = faces.filterNotNull().maxOfOrNull { it.eyesDistance() } ?: 0f
+        val eyeRatio = if (rotW > 0) largestEyeDist / rotW else 0f
+        updateAutoAdjustState(count, eyeRatio, isHwBounds = false)
+    }
+
+    private fun updateAutoAdjustState(faceCount: Int, largestRatio: Float, isHwBounds: Boolean) {
+        if (!analysisNeedsSelfieHelper) {
+            if (_selfieScale.value != 1f || _selfieHint.value != null) {
+                _selfieScale.value = 1f
+                _selfieHint.value = null
+            }
+            return
+        }
+        val isFront = activeLensFacing == CameraSelector.LENS_FACING_FRONT
+        val mode = activeCaptureMode
+        val shouldAdjust = isFront || mode == CaptureMode.GROUP || mode == CaptureMode.VIDEO
+        if (!shouldAdjust) {
+            if (lastAppliedScaleKey != "normal") {
+                lastAppliedScaleKey = "normal"
+                _selfieScale.value = 1f
+                _selfieHint.value = null
+            }
+            return
+        }
+
+        val closeThreshold = if (isHwBounds) 0.30f else 0.22f
+        val isClose = faceCount == 1 && largestRatio >= closeThreshold
+
+        val (bucketKey, targetScale, hint) = when {
+            isFront -> when {
+                faceCount >= 3 -> Triple("front_g", 0.62f, "Selfie ($faceCount) • Compact")
+                faceCount == 2 -> Triple("front_2", 0.70f, "Selfie (2) • Scaled")
+                isClose -> Triple("front_close", 0.86f, "Close Selfie • Fit")
+                faceCount == 1 -> Triple("front_1", 0.76f, "Selfie • Compact")
+                else -> Triple("front_0", 0.74f, "Selfie • Auto Fit")
+            }
+            mode == CaptureMode.GROUP -> when {
+                faceCount >= 3 -> Triple("grp_g", 0.64f, "Group ($faceCount) • Compact")
+                faceCount == 2 -> Triple("grp_2", 0.74f, "Group (2) • Scaled")
+                isClose -> Triple("grp_close", 0.86f, "Group Close • Fit")
+                faceCount == 1 -> Triple("grp_1", 0.80f, "Group • Scaled")
+                else -> Triple("grp_0", 0.74f, "Group • Wide Compact")
+            }
+            else -> when { // VIDEO back camera
+                faceCount >= 3 -> Triple("vid_g", 0.66f, "Video ($faceCount) • Compact")
+                faceCount == 2 -> Triple("vid_2", 0.74f, "Video (2) • Scaled")
+                isClose -> Triple("vid_close", 0.88f, "Video Close • Fit")
+                faceCount == 1 -> Triple("vid_1", 0.80f, "Video • Scaled")
+                else -> Triple("vid_0", 0.78f, "Video • Auto Fit")
+            }
+        }
+
+        // Hysteresis: apply immediately on first lock, else require 2 consecutive matching readings (~0.7s) to stop jitter
+        if (bucketKey == lastAppliedScaleKey) {
+            pendingScaleKey = bucketKey
+            pendingScaleHits = 0
+            return
+        }
+        if (lastAppliedScaleKey.isEmpty()) {
+            lastAppliedScaleKey = bucketKey
+            _selfieScale.value = targetScale
+            _selfieHint.value = hint
+            return
+        }
+        if (bucketKey == pendingScaleKey) {
+            pendingScaleHits += 1
+            if (pendingScaleHits >= 2) {
+                lastAppliedScaleKey = bucketKey
+                pendingScaleHits = 0
+                _selfieScale.value = targetScale
+                _selfieHint.value = hint
+            }
+        } else {
+            pendingScaleKey = bucketKey
+            pendingScaleHits = 1
+        }
+    }
+
+    private fun updateSubjectTracker(gw: Int, gh: Int, rot: Int, isFront: Boolean, now: Long) {
+        val pv = currentPreviewView ?: return
+        val vw = pv.width.toFloat()
+        val vh = pv.height.toFloat()
+        if (vw <= 1f || vh <= 1f || gw <= PATCH_SIDE + 2 || gh <= PATCH_SIDE + 2) return
+
+        val req = pendingTrackView
+        if (req != null) {
+            pendingTrackView = null
+            val (bx, by) = viewToBufferNorm(req.first, req.second, vw, vh, gw, gh, rot, isFront)
+            val cx = (bx * gw).roundToInt().coerceIn(PATCH_R, gw - 1 - PATCH_R)
+            val cy = (by * gh).roundToInt().coerceIn(PATCH_R, gh - 1 - PATCH_R)
+            synchronized(trackLock) {
+                extractPatch(gw, cx, cy, templatePatch)
+                templateMean = patchMean(templatePatch)
+                trackCx = cx.toFloat()
+                trackCy = cy.toFloat()
+                trackVelX = 0f
+                trackVelY = 0f
+                trackLostFrames = 0
+                trackLastAfViewX = req.first
+                trackLastAfViewY = req.second
+                trackLastAfMs = now
+                trackerInitialized = true
+            }
+            _trackedSubject.value = TrackedSubject(
+                normX = req.first,
+                normY = req.second,
+                boxSizeNorm = 0.16f,
+                confidence = 1f,
+                isSearching = false,
+                label = "TRACKING"
+            )
+            return
+        }
+
+        if (!trackerInitialized) return
+
+        val minX = PATCH_R
+        val maxX = gw - 1 - PATCH_R
+        val minY = PATCH_R
+        val maxY = gh - 1 - PATCH_R
+
+        val predX = (trackCx + trackVelX).roundToInt().coerceIn(minX, maxX)
+        val predY = (trackCy + trackVelY).roundToInt().coerceIn(minY, maxY)
+        val searchR = if (trackLostFrames > 0) 20 else 14
+
+        val sMinX = (predX - searchR).coerceAtLeast(minX)
+        val sMaxX = (predX + searchR).coerceAtMost(maxX)
+        val sMinY = (predY - searchR).coerceAtLeast(minY)
+        val sMaxY = (predY + searchR).coerceAtMost(maxY)
+
+        var bestX = predX
+        var bestY = predY
+        var bestScore = Float.MAX_VALUE
+        var bestZsad = Float.MAX_VALUE
+
+        // Coarse pass (step 2)
+        var cy = sMinY
+        while (cy <= sMaxY) {
+            var cx = sMinX
+            while (cx <= sMaxX) {
+                val zsad = computeZsad(gw, cx, cy)
+                val distPenalty = hypot((cx - predX).toDouble(), (cy - predY).toDouble()).toFloat() * 24f
+                val score = zsad + distPenalty
+                if (score < bestScore) {
+                    bestScore = score
+                    bestZsad = zsad
+                    bestX = cx
+                    bestY = cy
+                }
+                cx += 2
+            }
+            cy += 2
+        }
+
+        // Fine refinement pass (step 1 around coarse winner)
+        val fMinX = (bestX - 2).coerceAtLeast(minX)
+        val fMaxX = (bestX + 2).coerceAtMost(maxX)
+        val fMinY = (bestY - 2).coerceAtLeast(minY)
+        val fMaxY = (bestY + 2).coerceAtMost(maxY)
+        for (ry in fMinY..fMaxY) {
+            for (rx in fMinX..fMaxX) {
+                val zsad = computeZsad(gw, rx, ry)
+                val distPenalty = hypot((rx - predX).toDouble(), (ry - predY).toDouble()).toFloat() * 20f
+                val score = zsad + distPenalty
+                if (score < bestScore) {
+                    bestScore = score
+                    bestZsad = zsad
+                    bestX = rx
+                    bestY = ry
+                }
+            }
+        }
+
+        val mad = bestZsad / (PATCH_SIDE * PATCH_SIDE).toFloat()
+        val confidence = (1f - mad / 58f).coerceIn(0f, 1f)
+
+        if (confidence >= 0.42f) {
+            val prevX = trackCx
+            val prevY = trackCy
+            val smoothedX = prevX * 0.35f + bestX * 0.65f
+            val smoothedY = prevY * 0.35f + bestY * 0.65f
+            trackVelX = ((smoothedX - prevX) * 0.55f).coerceIn(-6f, 6f)
+            trackVelY = ((smoothedY - prevY) * 0.55f).coerceIn(-6f, 6f)
+            trackCx = smoothedX
+            trackCy = smoothedY
+            trackLostFrames = 0
+
+            // Gentle appearance adaptation only when strongly locked so it doesn't drift onto background
+            if (confidence >= 0.72f) {
+                val cur = IntArray(PATCH_SIDE * PATCH_SIDE)
+                extractPatch(gw, bestX, bestY, cur)
+                for (i in templatePatch.indices) {
+                    templatePatch[i] = (templatePatch[i] * 0.90f + cur[i] * 0.10f).roundToInt()
+                }
+                templateMean = patchMean(templatePatch)
+            }
+
+            val (vx, vy) = bufferToViewNorm(trackCx / gw, trackCy / gh, vw, vh, gw, gh, rot, isFront)
+            _trackedSubject.value = TrackedSubject(
+                normX = vx,
+                normY = vy,
+                boxSizeNorm = 0.16f,
+                confidence = confidence,
+                isSearching = false,
+                label = "TRACKING"
+            )
+
+            // Continuously steer hardware AF/AE/AWB onto moving subject!
+            val movedDist = hypot((vx - trackLastAfViewX).toDouble(), (vy - trackLastAfViewY).toDouble()).toFloat()
+            if (movedDist > 0.042f || (now - trackLastAfMs >= 480L)) {
+                trackLastAfViewX = vx
+                trackLastAfViewY = vy
+                trackLastAfMs = now
+                mainExecutor.execute {
+                    if (trackerInitialized) {
+                        focusAt(vx * vw, vy * vh, lockTracking = true)
+                    }
+                }
+            }
+        } else {
+            trackLostFrames += 1
+            trackVelX *= 0.6f
+            trackVelY *= 0.6f
+            if (trackLostFrames >= 24) {
+                clearTracking()
+                _statusMessage.value = "Track lost"
+            } else {
+                val (vx, vy) = bufferToViewNorm(trackCx / gw, trackCy / gh, vw, vh, gw, gh, rot, isFront)
+                _trackedSubject.value = TrackedSubject(
+                    normX = vx,
+                    normY = vy,
+                    boxSizeNorm = 0.18f,
+                    confidence = confidence,
+                    isSearching = true,
+                    label = "SEARCHING"
+                )
+            }
+        }
+    }
+
+    private fun extractPatch(gw: Int, cx: Int, cy: Int, out: IntArray) {
+        var idx = 0
+        for (dy in -PATCH_R..PATCH_R) {
+            val rowBase = (cy + dy) * gw
+            for (dx in -PATCH_R..PATCH_R) {
+                out[idx++] = gridLuma[rowBase + cx + dx]
+            }
+        }
+    }
+
+    private fun patchMean(patch: IntArray): Float {
+        var sum = 0
+        for (v in patch) sum += v
+        return sum.toFloat() / patch.size.toFloat()
+    }
+
+    private fun computeZsad(gw: Int, cx: Int, cy: Int): Float {
+        var sum = 0
+        val count = PATCH_SIDE * PATCH_SIDE
+        for (dy in -PATCH_R..PATCH_R) {
+            val rowBase = (cy + dy) * gw
+            for (dx in -PATCH_R..PATCH_R) {
+                sum += gridLuma[rowBase + cx + dx]
+            }
+        }
+        val candMean = sum.toFloat() / count.toFloat()
+        val meanDiff = candMean - templateMean
+        var zsad = 0f
+        var idx = 0
+        for (dy in -PATCH_R..PATCH_R) {
+            val rowBase = (cy + dy) * gw
+            for (dx in -PATCH_R..PATCH_R) {
+                val diff = (gridLuma[rowBase + cx + dx] - templatePatch[idx++]) - meanDiff
+                zsad += abs(diff)
+            }
+        }
+        return zsad
+    }
+
+    private fun viewToBufferNorm(
+        vx: Float,
+        vy: Float,
+        viewW: Float,
+        viewH: Float,
+        bufW: Int,
+        bufH: Int,
+        rot: Int,
+        isFront: Boolean
+    ): Pair<Float, Float> {
+        val uprightW = if (rot == 90 || rot == 270) bufH.toFloat() else bufW.toFloat()
+        val uprightH = if (rot == 90 || rot == 270) bufW.toFloat() else bufH.toFloat()
+        val scale = max(viewW / uprightW, viewH / uprightH)
+        val dispW = uprightW * scale
+        val dispH = uprightH * scale
+        val cropX = (dispW - viewW) / 2f
+        val cropY = (dispH - viewH) / 2f
+
+        var ux = ((vx * viewW) + cropX) / dispW
+        val uy = ((vy * viewH) + cropY) / dispH
+        if (isFront) ux = 1f - ux
+
+        val (bx, by) = when (rot) {
+            90 -> uy to (1f - ux)
+            180 -> (1f - ux) to (1f - uy)
+            270 -> (1f - uy) to ux
+            else -> ux to uy
+        }
+        return bx.coerceIn(0.02f, 0.98f) to by.coerceIn(0.02f, 0.98f)
+    }
+
+    private fun bufferToViewNorm(
+        bx: Float,
+        by: Float,
+        viewW: Float,
+        viewH: Float,
+        bufW: Int,
+        bufH: Int,
+        rot: Int,
+        isFront: Boolean
+    ): Pair<Float, Float> {
+        var (ux, uy) = when (rot) {
+            90 -> (1f - by) to bx
+            180 -> (1f - bx) to (1f - by)
+            270 -> by to (1f - bx)
+            else -> bx to by
+        }
+        if (isFront) ux = 1f - ux
+
+        val uprightW = if (rot == 90 || rot == 270) bufH.toFloat() else bufW.toFloat()
+        val uprightH = if (rot == 90 || rot == 270) bufW.toFloat() else bufH.toFloat()
+        val scale = max(viewW / uprightW, viewH / uprightH)
+        val dispW = uprightW * scale
+        val dispH = uprightH * scale
+        val cropX = (dispW - viewW) / 2f
+        val cropY = (dispH - viewH) / 2f
+
+        val vx = ((ux * dispW) - cropX) / viewW
+        val vy = ((uy * dispH) - cropY) / viewH
+        return vx.coerceIn(0.04f, 0.96f) to vy.coerceIn(0.04f, 0.96f)
     }
 
     fun switchBackLensIfLogical(lens: CameraLens): Boolean {
@@ -651,6 +1224,16 @@ class GpsCameraController(
         else -> LensType.WIDE
     }
 
+    private fun clearCardCache() {
+        effectHandler.post {
+            cachedCard?.bitmap?.recycle()
+            cachedCard = null
+            cachedCardKey = null
+            cachedTimeBucket = -1L
+            cachedTimeConfig = null
+        }
+    }
+
     private fun createVideoOverlayEffect(): OverlayEffect {
         val effect = OverlayEffect(CameraEffect.VIDEO_CAPTURE, 1, effectHandler) {}
         effect.setOnDrawListener { frame ->
@@ -665,20 +1248,58 @@ class GpsCameraController(
                 val drawW = if (isPortraitSwap) ch else cw
                 val drawH = if (isPortraitSwap) cw else ch
 
-                canvas.save()
-                canvas.translate(cw / 2f, ch / 2f)
-                // Undo sensor rotation so the GPS card always appears upright in playback
-                canvas.rotate(-rotation.toFloat())
-                canvas.translate(-drawW / 2f, -drawH / 2f)
-                GpsCardRenderer.drawCardOnFrame(
-                    canvas = canvas,
-                    frameWidth = drawW,
-                    frameHeight = drawH,
+                val loc = liveLocationData
+                val now = System.currentTimeMillis()
+                // Format timestamp at most every 10s so 60fps frames don't churn SimpleDateFormat
+                val bucket = now / 10_000L
+                val timeStr = if (bucket == cachedTimeBucket && cfg == cachedTimeConfig && cachedTimeText.isNotEmpty()) {
+                    cachedTimeText
+                } else {
+                    cachedTimeBucket = bucket
+                    cachedTimeConfig = cfg
+                    cfg.formatTimestamp(now).also { cachedTimeText = it }
+                }
+
+                val key = CardCacheKey(
+                    drawW = drawW,
+                    drawH = drawH,
                     config = cfg,
-                    location = liveLocationData,
-                    timestampMillis = System.currentTimeMillis()
+                    headline = loc.headline(),
+                    flag = loc.flagEmoji(),
+                    address = loc.fullAddress,
+                    lat = loc.latitude,
+                    lon = loc.longitude,
+                    alt = loc.altitudeMeters,
+                    acc = loc.accuracyMeters,
+                    formattedTime = timeStr
                 )
-                canvas.restore()
+
+                var rendered = cachedCard
+                if (rendered == null || rendered.bitmap.isRecycled || cachedCardKey != key) {
+                    val fresh = GpsCardRenderer.renderCardToBitmap(
+                        frameWidth = drawW,
+                        frameHeight = drawH,
+                        config = cfg,
+                        location = loc,
+                        timestampMillis = now
+                    )
+                    if (fresh != null) {
+                        rendered?.bitmap?.recycle()
+                        rendered = fresh
+                        cachedCard = fresh
+                        cachedCardKey = key
+                    }
+                }
+
+                if (rendered != null && !rendered.bitmap.isRecycled) {
+                    canvas.save()
+                    canvas.translate(cw / 2f, ch / 2f)
+                    // Undo sensor rotation so the GPS card always appears upright in playback
+                    canvas.rotate(-rotation.toFloat())
+                    canvas.translate(-drawW / 2f, -drawH / 2f)
+                    canvas.drawBitmap(rendered.bitmap, rendered.drawLeft, rendered.drawTop, cachedCardPaint)
+                    canvas.restore()
+                }
             }
             true
         }
@@ -695,7 +1316,10 @@ class GpsCameraController(
         isNight: Boolean
     ) {
         val ext = Camera2Interop.Extender(builder)
-        if (fpsRange != null) ext.setCaptureRequestOption(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, fpsRange)
+        // Only lock AE FPS range in VIDEO mode; Photo/Selfie stays bright & lag-free with adaptive AE
+        if (isVideo && fpsRange != null) {
+            ext.setCaptureRequestOption(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, fpsRange)
+        }
         ext.setCaptureRequestOption(
             CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE,
             if (ois) CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE_ON else CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE_OFF
@@ -709,6 +1333,30 @@ class GpsCameraController(
         ext.setCaptureRequestOption(CaptureRequest.CONTROL_AF_MODE, afMode)
         if (isNight) {
             ext.setCaptureRequestOption(CaptureRequest.CONTROL_SCENE_MODE, CaptureRequest.CONTROL_SCENE_MODE_NIGHT)
+        }
+
+        // Zero-CPU-lag hardware face detection for Selfie / Group / Video auto-box scaling!
+        if (hwFaceDetectSupported && hwFaceDetectMode != CaptureRequest.STATISTICS_FACE_DETECT_MODE_OFF) {
+            ext.setCaptureRequestOption(CaptureRequest.STATISTICS_FACE_DETECT_MODE, hwFaceDetectMode)
+            ext.setSessionCaptureCallback(object : CameraCaptureSession.CaptureCallback() {
+                override fun onCaptureCompleted(
+                    session: CameraCaptureSession,
+                    request: CaptureRequest,
+                    result: TotalCaptureResult
+                ) {
+                    if (!analysisNeedsSelfieHelper) return
+                    val now = System.currentTimeMillis()
+                    if (now - lastHwFaceMs < 320L) return
+                    lastHwFaceMs = now
+
+                    val faces = result.get(CaptureResult.STATISTICS_FACES) ?: return
+                    val activeW = activeSensorArray?.width()?.toFloat() ?: 0f
+                    val maxRatio = if (activeW > 0f) {
+                        faces.maxOfOrNull { it.bounds.width().toFloat() / activeW } ?: 0f
+                    } else 0f
+                    updateAutoAdjustState(faces.size, maxRatio, isHwBounds = true)
+                }
+            })
         }
     }
 
@@ -751,7 +1399,18 @@ class GpsCameraController(
                 else CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE_OFF
             )
 
-        caps.exactFpsRanges[fps]?.let { optionsBuilder.setCaptureRequestOption(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, it) }
+        if (hwFaceDetectSupported && hwFaceDetectMode != CaptureRequest.STATISTICS_FACE_DETECT_MODE_OFF) {
+            optionsBuilder.setCaptureRequestOption(CaptureRequest.STATISTICS_FACE_DETECT_MODE, hwFaceDetectMode)
+        }
+
+        // Only apply exact FPS range in VIDEO mode using the per-resolution verified table
+        if (mode == CaptureMode.VIDEO) {
+            val resFps = caps.fpsFor(activeResolution)
+            val clampedFps = pickBestFps(fps, resFps)
+            caps.exactRangeFor(activeResolution, clampedFps)?.let {
+                optionsBuilder.setCaptureRequestOption(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, it)
+            }
+        }
 
         if (!pro.enabled) {
             val nightBoostEv = if (mode == CaptureMode.NIGHT) (2).coerceIn(caps.evRange.first, caps.evRange.last) else 0
@@ -759,7 +1418,7 @@ class GpsCameraController(
                 .setCaptureRequestOption(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_ON)
                 .setCaptureRequestOption(
                     CaptureRequest.CONTROL_AF_MODE,
-                    if (mode == CaptureMode.VIDEO) CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_VIDEO
+                    if (mode == CaptureMode.VIDEO || autoTrackingActiveFlag) CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_VIDEO
                     else CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE
                 )
                 .setCaptureRequestOption(CaptureRequest.CONTROL_AWB_MODE, CaptureRequest.CONTROL_AWB_MODE_AUTO)
@@ -808,6 +1467,43 @@ class GpsCameraController(
         activeCamera?.cameraControl?.enableTorch(option == FlashOption.TORCH)
     }
 
+    fun startTrackingAt(viewX: Float, viewY: Float) {
+        val pv = currentPreviewView ?: return
+        val vw = pv.width.toFloat()
+        val vh = pv.height.toFloat()
+        if (vw <= 1f || vh <= 1f) return
+        val vx = (viewX / vw).coerceIn(0.05f, 0.95f)
+        val vy = (viewY / vh).coerceIn(0.05f, 0.95f)
+        focusAt(viewX, viewY, lockTracking = true)
+        synchronized(trackLock) {
+            trackVelX = 0f
+            trackVelY = 0f
+            trackLostFrames = 0
+            pendingTrackView = vx to vy
+            trackerInitialized = false
+        }
+        _trackedSubject.value = TrackedSubject(
+            normX = vx,
+            normY = vy,
+            boxSizeNorm = 0.16f,
+            confidence = 1f,
+            isSearching = false,
+            label = "LOCKING"
+        )
+    }
+
+    fun clearTracking() {
+        synchronized(trackLock) {
+            pendingTrackView = null
+            trackerInitialized = false
+            trackVelX = 0f
+            trackVelY = 0f
+            trackLostFrames = 0
+        }
+        _trackedSubject.value = null
+        runCatching { activeCamera?.cameraControl?.cancelFocusAndMetering() }
+    }
+
     fun focusAt(x: Float, y: Float, lockTracking: Boolean = false) {
         val previewView = currentPreviewView ?: return
         val camera = activeCamera ?: return
@@ -821,7 +1517,7 @@ class GpsCameraController(
         } else {
             builder.setAutoCancelDuration(3, TimeUnit.SECONDS)
         }
-        camera.cameraControl.startFocusAndMetering(builder.build())
+        runCatching { camera.cameraControl.startFocusAndMetering(builder.build()) }
     }
 
     fun capturePhoto(
@@ -973,7 +1669,7 @@ class GpsCameraController(
             }
 
             // Small settle delay so bracketed exposure actually takes effect
-            effectHandler.postDelayed({
+            mainHandler.postDelayed({
                 capture.takePicture(
                     captureExecutor,
                     object : ImageCapture.OnImageCapturedCallback() {
@@ -1209,15 +1905,15 @@ class GpsCameraController(
         val runnable = object : Runnable {
             override fun run() {
                 _recordingSeconds.value = (System.currentTimeMillis() - recordingStartMs) / 1000L
-                effectHandler.postDelayed(this, 500L)
+                mainHandler.postDelayed(this, 500L)
             }
         }
         timerRunnable = runnable
-        effectHandler.post(runnable)
+        mainHandler.post(runnable)
     }
 
     private fun stopTimer() {
-        timerRunnable?.let { effectHandler.removeCallbacks(it) }
+        timerRunnable?.let { mainHandler.removeCallbacks(it) }
         timerRunnable = null
         _recordingSeconds.value = 0L
     }
@@ -1301,12 +1997,25 @@ class GpsCameraController(
         val eisModes = c2Info.getCameraCharacteristic(CameraCharacteristics.CONTROL_AVAILABLE_VIDEO_STABILIZATION_MODES)
         val aeFpsRanges = c2Info.getCameraCharacteristic(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES)
         val streamMap = c2Info.getCameraCharacteristic(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
-        val rawCaps = c2Info.getCameraCharacteristic(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES)
         val isoRange = c2Info.getCameraCharacteristic(CameraCharacteristics.SENSOR_INFO_SENSITIVITY_RANGE)
         val expRange = c2Info.getCameraCharacteristic(CameraCharacteristics.SENSOR_INFO_EXPOSURE_TIME_RANGE)
         val minFocus = c2Info.getCameraCharacteristic(CameraCharacteristics.LENS_INFO_MINIMUM_FOCUS_DISTANCE) ?: 0f
         val evRange = c2Info.getCameraCharacteristic(CameraCharacteristics.CONTROL_AE_COMPENSATION_RANGE)
         val evStep = c2Info.getCameraCharacteristic(CameraCharacteristics.CONTROL_AE_COMPENSATION_STEP)?.toFloat() ?: (1f / 3f)
+
+        // Hardware face detection capability for zero-lag Selfie / Group / Video auto-box scaling
+        val faceModes = c2Info.getCameraCharacteristic(CameraCharacteristics.STATISTICS_INFO_AVAILABLE_FACE_DETECT_MODES)
+        val maxFaceCount = c2Info.getCameraCharacteristic(CameraCharacteristics.STATISTICS_INFO_MAX_FACE_COUNT) ?: 0
+        val sensorActiveRect = c2Info.getCameraCharacteristic(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE)
+        activeSensorArray = sensorActiveRect
+        val chosenFaceMode = when {
+            maxFaceCount <= 0 || faceModes == null -> CaptureRequest.STATISTICS_FACE_DETECT_MODE_OFF
+            faceModes.contains(CaptureRequest.STATISTICS_FACE_DETECT_MODE_SIMPLE) -> CaptureRequest.STATISTICS_FACE_DETECT_MODE_SIMPLE
+            faceModes.contains(CaptureRequest.STATISTICS_FACE_DETECT_MODE_FULL) -> CaptureRequest.STATISTICS_FACE_DETECT_MODE_FULL
+            else -> CaptureRequest.STATISTICS_FACE_DETECT_MODE_OFF
+        }
+        hwFaceDetectMode = chosenFaceMode
+        hwFaceDetectSupported = chosenFaceMode != CaptureRequest.STATISTICS_FACE_DETECT_MODE_OFF
 
         val supportedQualities = QualitySelector.getSupportedQualities(info)
         val recorderSizes = runCatching { streamMap?.getOutputSizes(MediaRecorder::class.java) }.getOrNull().orEmpty()
@@ -1318,14 +2027,18 @@ class GpsCameraController(
             String.format(Locale.US, "%.1fMP (%d×%d)", mp, it.width, it.height)
         } ?: ""
 
-        val allVideoSizes = recorderSizes.toList() + surfaceSizes.toList()
-        val has8k = allVideoSizes.any { maxOf(it.width, it.height) >= 7600 && minOf(it.width, it.height) >= 4200 }
-        val has4k = Quality.UHD in supportedQualities ||
-            allVideoSizes.any { maxOf(it.width, it.height) >= 3800 && minOf(it.width, it.height) >= 2100 }
-        val has1080p = Quality.FHD in supportedQualities ||
-            allVideoSizes.any { maxOf(it.width, it.height) >= 1900 && minOf(it.width, it.height) >= 1000 }
-        val has720p = Quality.HD in supportedQualities ||
-            allVideoSizes.any { maxOf(it.width, it.height) >= 1200 && minOf(it.width, it.height) >= 700 }
+        // Prefer real MediaRecorder output sizes so we never advertise unsupported video tiers
+        val videoSizes = if (recorderSizes.isNotEmpty()) recorderSizes.toList() else surfaceSizes.toList()
+        val sizesFor8k = videoSizes.filter { maxOf(it.width, it.height) >= 7600 && minOf(it.width, it.height) >= 4200 }
+        val sizesFor4k = videoSizes.filter { maxOf(it.width, it.height) in 3800..4200 && minOf(it.width, it.height) in 2100..2200 }
+            .ifEmpty { videoSizes.filter { maxOf(it.width, it.height) in 3800..7599 && minOf(it.width, it.height) >= 2100 } }
+        val sizesFor1080p = videoSizes.filter { maxOf(it.width, it.height) in 1900..2100 && minOf(it.width, it.height) in 1000..1200 }
+        val sizesFor720p = videoSizes.filter { maxOf(it.width, it.height) in 1200..1400 && minOf(it.width, it.height) in 700..800 }
+
+        val has8k = sizesFor8k.isNotEmpty()
+        val has4k = Quality.UHD in supportedQualities || sizesFor4k.isNotEmpty()
+        val has1080p = Quality.FHD in supportedQualities || sizesFor1080p.isNotEmpty()
+        val has720p = Quality.HD in supportedQualities || sizesFor720p.isNotEmpty()
 
         val resolutions = buildList {
             if (has8k) add(VideoResolution.UHD_8K)
@@ -1334,27 +2047,89 @@ class GpsCameraController(
             if (has720p) add(VideoResolution.HD_720P)
         }.ifEmpty { listOf(VideoResolution.FHD_1080P) }
 
-        val highSpeedRanges = runCatching { streamMap?.highSpeedVideoFpsRanges?.toList() }.getOrNull().orEmpty()
-        val normalRanges = aeFpsRanges?.toList().orEmpty()
-        val combinedFpsRanges: List<Range<Int>> = (normalRanges + highSpeedRanges).distinct()
+        val normalRanges: List<Range<Int>> = aeFpsRanges?.toList().orEmpty()
 
-        val exactRanges = mutableMapOf<TargetFps, Range<Int>>()
-        val supportedFps = buildList {
-            for (target in TargetFps.entries) {
-                val fixed = aeFpsRanges?.firstOrNull { it.lower == target.fps && it.upper == target.fps }
-                val covering = aeFpsRanges
-                    ?.filter { it.upper >= target.fps && it.lower <= target.fps }
-                    ?.maxByOrNull { it.lower }
-                val hsMatch = combinedFpsRanges.firstOrNull { it.upper >= target.fps }
-                val chosen = fixed ?: covering
-                if (chosen != null) {
-                    exactRanges[target] = chosen
-                    add(target)
-                } else if (hsMatch != null && target.fps >= 60) {
-                    add(target)
-                }
+        fun encoderMaxFpsFor(res: VideoResolution): Int {
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return 0
+            val quality = when (res) {
+                VideoResolution.UHD_4K -> CamcorderProfile.QUALITY_2160P
+                VideoResolution.FHD_1080P -> CamcorderProfile.QUALITY_1080P
+                VideoResolution.HD_720P -> CamcorderProfile.QUALITY_720P
+                VideoResolution.UHD_8K -> return 0
             }
-        }.ifEmpty { listOf(TargetFps.FPS_30) }
+            return runCatching {
+                CamcorderProfile.getAll(camId, quality)?.videoProfiles?.filterNotNull()?.maxOfOrNull { it.frameRate } ?: 0
+            }.getOrDefault(0)
+        }
+
+        fun hwMaxFpsFor(sizes: List<Size>): Int {
+            if (streamMap == null || sizes.isEmpty()) return 0
+            var minNs = Long.MAX_VALUE
+            for (sz in sizes) {
+                val dur = runCatching { streamMap.getOutputMinFrameDuration(MediaRecorder::class.java, sz) }.getOrDefault(0L)
+                if (dur > 0L && dur < minNs) minNs = dur
+            }
+            return if (minNs in 1L until Long.MAX_VALUE) (1_000_000_000.0 / minNs).toInt() else 0
+        }
+
+        // Strict per-resolution FPS table — NEVER leaks 1080p high-speed slow-mo 120fps onto 4K!
+        val fpsByRes = mutableMapOf<VideoResolution, List<TargetFps>>()
+        val rangesByRes = mutableMapOf<VideoResolution, Map<TargetFps, Range<Int>>>()
+
+        for (res in resolutions) {
+            val matchingSizes = when (res) {
+                VideoResolution.UHD_8K -> sizesFor8k
+                VideoResolution.UHD_4K -> sizesFor4k
+                VideoResolution.FHD_1080P -> sizesFor1080p
+                VideoResolution.HD_720P -> sizesFor720p
+            }
+            val hwMaxFps = hwMaxFpsFor(matchingSizes)
+            val encMaxFps = encoderMaxFpsFor(res)
+            val resRanges = mutableMapOf<TargetFps, Range<Int>>()
+
+            val resFps = buildList {
+                for (target in TargetFps.entries) {
+                    val fixed = normalRanges.firstOrNull { it.lower == target.fps && it.upper == target.fps }
+                    val covering = normalRanges
+                        .filter { it.upper >= target.fps && it.lower <= target.fps }
+                        .maxByOrNull { it.lower }
+                    val chosen = fixed ?: covering ?: continue
+
+                    val allowed = when (target) {
+                        TargetFps.FPS_120 -> {
+                            // Require explicit hardware + AE confirmation (never advertise fake 4K 120fps)
+                            res != VideoResolution.UHD_8K &&
+                                chosen.upper >= 115 &&
+                                hwMaxFps >= 115 &&
+                                (encMaxFps == 0 || encMaxFps >= 115)
+                        }
+                        TargetFps.FPS_60 -> {
+                            chosen.upper >= 58 &&
+                                (if (res == VideoResolution.UHD_8K) hwMaxFps >= 58 else (hwMaxFps == 0 || hwMaxFps >= 58))
+                        }
+                        else -> {
+                            chosen.upper >= target.fps - 1 && (hwMaxFps == 0 || hwMaxFps >= target.fps - 2)
+                        }
+                    }
+
+                    if (allowed) {
+                        resRanges[target] = chosen
+                        add(target)
+                    }
+                }
+            }.ifEmpty {
+                // Safe fallback to 30fps using best available AE range
+                normalRanges.firstOrNull { it.upper >= 29 }?.let { resRanges[TargetFps.FPS_30] = it }
+                listOf(TargetFps.FPS_30)
+            }
+
+            fpsByRes[res] = resFps
+            rangesByRes[res] = resRanges
+        }
+
+        val defaultRes = resolutions.first()
+        val defaultFpsList = fpsByRes[defaultRes] ?: listOf(TargetFps.FPS_30)
+        val defaultExactRanges = rangesByRes[defaultRes] ?: emptyMap()
 
         var minZ = info.zoomState.value?.minZoomRatio ?: 1f
         var maxZ = info.zoomState.value?.maxZoomRatio ?: 8f
@@ -1369,11 +2144,15 @@ class GpsCameraController(
         val supportsEis = eisModes?.contains(CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE_ON) == true
 
         val sideLabel = if (lensFacing == CameraSelector.LENS_FACING_FRONT) "Front" else "Back"
+        val perResSummary = resolutions.joinToString(" • ") { res ->
+            val fpsText = (fpsByRes[res] ?: listOf(TargetFps.FPS_30)).joinToString("/") { it.label }
+            "${res.shortLabel}: ${fpsText}fps"
+        }
         val summary = buildString {
             append("$sideLabel Cam ID: $camId\n")
             append("Max Sensor Photo: $maxPhotoLabel\n")
-            append("Video: ${resolutions.joinToString("/") { it.shortLabel }} @ ${supportedFps.joinToString("/") { it.label }}fps\n")
-            append("OIS: ${if (supportsOis) "Yes" else "No"}  •  EIS: ${if (supportsEis) "Yes" else "No"}\n")
+            append("Video: $perResSummary\n")
+            append("OIS: ${if (supportsOis) "Yes" else "No"}  •  EIS: ${if (supportsEis) "Yes" else "No"}  •  HW Face: ${if (hwFaceDetectSupported) "Yes" else "SW"}\n")
             append(String.format(Locale.US, "Zoom: %.1f× – %.1f×\n", minZ, maxZ))
             if (backLenses.isNotEmpty()) {
                 append("Lenses: ${backLenses.joinToString(", ") { "${it.label}(id:${it.cameraId}${if (it.isLogicalZoom) ",zoom" else ""})" }}")
@@ -1382,10 +2161,13 @@ class GpsCameraController(
 
         return CameraCapabilities(
             supportedResolutions = resolutions,
-            supportedFps = supportedFps,
-            exactFpsRanges = exactRanges,
+            supportedFps = defaultFpsList,
+            exactFpsRanges = defaultExactRanges,
+            supportedFpsByResolution = fpsByRes,
+            exactFpsRangesByResolution = rangesByRes,
             supportsOis = supportsOis,
             supportsEis = supportsEis,
+            supportsHwFaceDetect = hwFaceDetectSupported,
             maxPhotoSizeLabel = maxPhotoLabel,
             isoRange = if (isoRange != null) isoRange.lower..isoRange.upper else 100..3200,
             exposureTimeRangeNs = if (expRange != null) expRange.lower..expRange.upper else 250_000L..1_000_000_000L,
@@ -1400,7 +2182,8 @@ class GpsCameraController(
     }
 
     private fun pickBestFps(desired: TargetFps, supported: List<TargetFps>): TargetFps =
-        if (desired in supported) desired else supported.lastOrNull() ?: TargetFps.FPS_30
+        if (desired in supported) desired
+        else supported.lastOrNull { it.fps <= desired.fps } ?: supported.firstOrNull() ?: TargetFps.FPS_30
 
     private fun pickBestResolution(desired: VideoResolution, supported: List<VideoResolution>): VideoResolution =
         if (desired in supported) desired else supported.firstOrNull() ?: VideoResolution.FHD_1080P
@@ -1412,7 +2195,16 @@ class GpsCameraController(
         stopTimer()
         activeRecording?.stop()
         overlayEffect?.close()
+        clearCardCache()
+        swFaceBitmap?.recycle()
+        swFaceBitmap = null
+        effectThread.quitSafely()
         captureExecutor.shutdown()
         analysisExecutor.shutdown()
+    }
+
+    companion object {
+        private const val PATCH_R = 7
+        private const val PATCH_SIDE = PATCH_R * 2 + 1
     }
 }

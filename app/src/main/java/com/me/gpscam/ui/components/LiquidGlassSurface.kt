@@ -18,36 +18,37 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 
 /**
- * Realistic multi-layer Apple-style Liquid Glass modifier:
- * - Translucent tinted glass body
- * - Upper curved liquid reflection caustic
- * - Diagonal specular sheen gradient
- * - Outer crisp top-lit rim + subtle inner recessed bevel for 3D optical depth
+ * Realistic multi-layer Vintage Liquid Glass modifier:
+ * - Smoked obsidian-sepia translucent glass body
+ * - Warm champagne-ivory top caustic glint & diagonal specular sheen
+ * - Outer crisp top-lit rim + delicate antique brass recessed hairline bevel
  */
 fun Modifier.liquidGlass(
     shape: Shape = RoundedCornerShape(18.dp),
-    tintColor: Color = Color(0xFF141822),
-    tintAlpha: Float = 0.38f,
+    tintColor: Color = Color(0xFF1A1511),
+    tintAlpha: Float = 0.40f,
     sheenAlpha: Float = 0.22f,
     borderAlpha: Float = 0.48f,
     borderWidth: Dp = 1.dp,
-    highlightColor: Color = Color.White,
-    accentGlow: Color? = null
+    highlightColor: Color = Color(0xFFF5ECE0),
+    accentGlow: Color? = null,
+    vintageBevel: Boolean = true
 ): Modifier {
+    val brassRim = Color(0xFFE6C068)
     val outerRimBrush = if (accentGlow != null) {
         Brush.verticalGradient(
             colors = listOf(
-                accentGlow.copy(alpha = (borderAlpha + 0.38f).coerceAtMost(1f)),
-                Color.White.copy(alpha = borderAlpha * 0.55f),
-                accentGlow.copy(alpha = (borderAlpha + 0.18f).coerceAtMost(0.95f))
+                accentGlow.copy(alpha = (borderAlpha + 0.36f).coerceAtMost(1f)),
+                highlightColor.copy(alpha = borderAlpha * 0.50f),
+                accentGlow.copy(alpha = (borderAlpha + 0.16f).coerceAtMost(0.95f))
             )
         )
     } else {
         Brush.verticalGradient(
             colors = listOf(
-                highlightColor.copy(alpha = (borderAlpha + 0.16f).coerceAtMost(0.98f)),
-                highlightColor.copy(alpha = borderAlpha * 0.22f),
-                highlightColor.copy(alpha = (borderAlpha + 0.06f).coerceAtMost(0.88f))
+                highlightColor.copy(alpha = (borderAlpha + 0.14f).coerceAtMost(0.98f)),
+                if (vintageBevel) brassRim.copy(alpha = borderAlpha * 0.30f) else highlightColor.copy(alpha = borderAlpha * 0.22f),
+                highlightColor.copy(alpha = (borderAlpha + 0.04f).coerceAtMost(0.86f))
             )
         )
     }
@@ -56,14 +57,14 @@ fun Modifier.liquidGlass(
         .clip(shape)
         .background(tintColor.copy(alpha = tintAlpha.coerceIn(0f, 1f)))
         .drawBehind {
-            // Subtle bottom internal refraction shadow for thickness
+            // Subtle warm top highlight & deep vintage bottom refraction shadow
             drawRect(
                 brush = Brush.verticalGradient(
                     colorStops = arrayOf(
-                        0.0f to Color.White.copy(alpha = sheenAlpha * 0.65f),
-                        0.26f to Color.White.copy(alpha = sheenAlpha * 0.12f),
+                        0.0f to highlightColor.copy(alpha = sheenAlpha * 0.62f),
+                        0.24f to highlightColor.copy(alpha = sheenAlpha * 0.12f),
                         0.68f to Color.Transparent,
-                        1.0f to Color.Black.copy(alpha = 0.16f)
+                        1.0f to Color(0xFF0A0705).copy(alpha = 0.24f)
                     )
                 )
             )
@@ -72,45 +73,47 @@ fun Modifier.liquidGlass(
                 drawRect(
                     brush = Brush.linearGradient(
                         colorStops = arrayOf(
-                            0.0f to Color.White.copy(alpha = sheenAlpha * 1.15f),
-                            0.24f to Color.White.copy(alpha = sheenAlpha * 0.28f),
+                            0.0f to highlightColor.copy(alpha = sheenAlpha * 1.05f),
+                            0.24f to highlightColor.copy(alpha = sheenAlpha * 0.24f),
                             0.55f to Color.Transparent,
-                            0.82f to Color.White.copy(alpha = sheenAlpha * 0.10f),
-                            1.0f to Color.White.copy(alpha = sheenAlpha * 0.32f)
+                            0.82f to brassRim.copy(alpha = sheenAlpha * 0.12f),
+                            1.0f to highlightColor.copy(alpha = sheenAlpha * 0.28f)
                         ),
                         start = Offset.Zero,
                         end = Offset(size.width, size.height)
                     )
                 )
             }
-            // Top glossy specular glint bar
+            // Top glossy champagne specular glint bar
             drawRoundRect(
                 brush = Brush.horizontalGradient(
                     colors = listOf(
                         Color.Transparent,
-                        Color.White.copy(alpha = (sheenAlpha * 1.25f).coerceAtMost(0.45f)),
+                        highlightColor.copy(alpha = (sheenAlpha * 1.2f).coerceAtMost(0.42f)),
                         Color.Transparent
                     )
                 ),
                 topLeft = Offset(size.width * 0.12f, 1.dp.toPx()),
-                size = Size(size.width * 0.76f, 1.5.dp.toPx()),
+                size = Size(size.width * 0.76f, 1.4.dp.toPx()),
                 cornerRadius = CornerRadius(2f, 2f)
             )
-            // Inner recessed hairline bevel
+            // Inner recessed hairline bevel with warm antique brass hint
             if (size.width > 12f && size.height > 12f) {
                 val inset = 1.6.dp.toPx()
+                val bevelColor = if (vintageBevel) brassRim.copy(alpha = borderAlpha * 0.22f)
+                else highlightColor.copy(alpha = borderAlpha * 0.18f)
                 drawRoundRect(
-                    color = Color.White.copy(alpha = borderAlpha * 0.18f),
+                    color = bevelColor,
                     topLeft = Offset(inset, inset),
                     size = Size(size.width - inset * 2, size.height - inset * 2),
                     cornerRadius = CornerRadius(14.dp.toPx(), 14.dp.toPx()),
-                    style = Stroke(width = 0.6.dp.toPx())
+                    style = Stroke(width = 0.65.dp.toPx())
                 )
             }
             if (accentGlow != null) {
                 drawRect(
                     brush = Brush.radialGradient(
-                        colors = listOf(accentGlow.copy(alpha = 0.26f), Color.Transparent),
+                        colors = listOf(accentGlow.copy(alpha = 0.24f), Color.Transparent),
                         center = Offset(size.width * 0.5f, 0f),
                         radius = size.maxDimension * 0.9f
                     )
@@ -127,12 +130,14 @@ fun Modifier.liquidGlass(
 }
 
 fun Modifier.liquidGlassCircle(
-    tintAlpha: Float = 0.34f,
+    tintColor: Color = Color(0xFF1A1511),
+    tintAlpha: Float = 0.36f,
     sheenAlpha: Float = 0.24f,
     borderAlpha: Float = 0.50f,
     accentGlow: Color? = null
 ): Modifier = liquidGlass(
     shape = CircleShape,
+    tintColor = tintColor,
     tintAlpha = tintAlpha,
     sheenAlpha = sheenAlpha,
     borderAlpha = borderAlpha,
