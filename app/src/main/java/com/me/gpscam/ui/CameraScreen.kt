@@ -131,6 +131,8 @@ fun CameraScreen(
     val shutterSoundPlayer = remember { ShutterSoundPlayer() }
     var selectedShutterSound by remember { mutableStateOf(prefs.getShutterSound()) }
     var selectedAspectRatio by remember { mutableStateOf(prefs.getAspectRatio()) }
+    var selectedTimer by remember { mutableStateOf(prefs.getTimerOption()) }
+    var countdownRemaining by remember { mutableIntStateOf(0) }
     var autoTrackingEnabled by remember { mutableStateOf(prefs.getAutoTracking()) }
     var selfieHelperEnabled by remember { mutableStateOf(prefs.getSelfieHelper()) }
     var selectedFilter by remember { mutableStateOf(CameraFilter.NONE) }
@@ -160,7 +162,8 @@ fun CameraScreen(
     val previewView = remember {
         PreviewView(context).apply {
             scaleType = PreviewView.ScaleType.FILL_CENTER
-            implementationMode = PreviewView.ImplementationMode.PERFORMANCE
+            // COMPATIBLE (TextureView) allows real hardware RenderEffect filters including pure zero-color B&W!
+            implementationMode = PreviewView.ImplementationMode.COMPATIBLE
         }
     }
 
@@ -329,25 +332,90 @@ fun CameraScreen(
                 }
         )
 
-        // Subtle live filter preview tint overlay (exact matrix is burned into captured photo!)
-        val filterTint = when (selectedFilter) {
-            CameraFilter.NONE -> Color.Transparent
-            CameraFilter.VIVID -> Color(0x14FFFFFF)
-            CameraFilter.WARM -> Color(0x1EFF9F0A)
-            CameraFilter.COOL -> Color(0x1E0A84FF)
-            CameraFilter.BW -> Color(0x28808080)
-            CameraFilter.NOIR -> Color(0x38000000)
-            CameraFilter.CINEMA -> Color(0x1E008080)
-            CameraFilter.VINTAGE -> Color(0x22D2A679)
-            CameraFilter.GOLDEN -> Color(0x24FFD60A)
-            CameraFilter.CYBER -> Color(0x24BF5AF2)
+        // Real hardware ColorMatrix filter on live viewfinder (API 31+ — true 0% saturation pure B&W & Noir!)
+        LaunchedEffect(selectedFilter) {
+            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S) {
+                if (selectedFilter == CameraFilter.NONE) {
+                    previewView.setRenderEffect(null)
+                } else {
+                    val cm = android.graphics.ColorMatrix(selectedFilter.matrix)
+                    val effect = android.graphics.RenderEffect.createColorFilterEffect(
+                        android.graphics.ColorMatrixColorFilter(cm)
+                    )
+                    previewView.setRenderEffect(effect)
+                }
+            }
         }
-        if (filterTint != Color.Transparent) {
+
+        // Countdown timer tick loop
+        LaunchedEffect(countdownRemaining) {
+            if (countdownRemaining > 0) {
+                shutterSoundPlayer.play(com.me.gpscam.audio.ShutterSound.SOFT_GLASS)
+                delay(1000L)
+                if (countdownRemaining == 1) {
+                    countdownRemaining = 0
+                    shutterBounce = true
+                    shutterSoundPlayer.play(selectedShutterSound)
+                    if (captureMode == CaptureMode.VIDEO) {
+                        cameraController.toggleVideoRecording(
+                            location = location,
+                            recordAudio = recordAudio && hasAudioPermission
+                        )
+                    } else {
+                        cameraController.capturePhoto(
+                            config = effectiveOverlayConfig,
+                            location = location,
+                            mode = captureMode,
+                            aspectRatio = selectedAspectRatio,
+                            filter = selectedFilter,
+                            onShutterTriggered = { shutterFlash = true }
+                        )
+                    }
+                } else if (countdownRemaining > 1) {
+                    countdownRemaining -= 1
+                }
+            }
+        }
+
+        // Fallback subtle tint ONLY on Android 8–11 where RenderEffect isn't available
+        if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.S && selectedFilter != CameraFilter.NONE) {
+            val fallbackTint = when (selectedFilter) {
+                CameraFilter.VIVID -> Color(0x14FFFFFF)
+                CameraFilter.WARM -> Color(0x1EFF9F0A)
+                CameraFilter.COOL -> Color(0x1E0A84FF)
+                CameraFilter.BW -> Color(0x55808080)
+                CameraFilter.NOIR -> Color(0x55000000)
+                CameraFilter.CINEMA -> Color(0x1E008080)
+                CameraFilter.VINTAGE -> Color(0x22D2A679)
+                CameraFilter.GOLDEN -> Color(0x24FFD60A)
+                CameraFilter.CYBER -> Color(0x24BF5AF2)
+                CameraFilter.NONE -> Color.Transparent
+            }
+            if (fallbackTint != Color.Transparent) {
+                Box(modifier = Modifier.fillMaxSize().background(fallbackTint))
+            }
+        }
+
+        // Big Liquid Glass self-timer countdown display
+        AnimatedVisibility(
+            visible = countdownRemaining > 0,
+            enter = fadeIn(tween(120)),
+            exit = fadeOut(tween(150)),
+            modifier = Modifier.align(Alignment.Center)
+        ) {
             Box(
                 modifier = Modifier
-                    .fillMaxSize()
-                    .background(filterTint)
-            )
+                    .size(120.dp)
+                    .liquidGlassCircle(tintAlpha = 0.48f, sheenAlpha = 0.28f, borderAlpha = 0.78f, accentGlow = Color(0xFFFFD60A)),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = "$countdownRemaining",
+                    color = Color(0xFFFFD60A),
+                    fontSize = 56.sp,
+                    fontWeight = FontWeight.Bold
+                )
+            }
         }
 
         // Portrait subtle depth edge preview vignette
@@ -873,6 +941,14 @@ fun CameraScreen(
                                 accentGlow = if (captureMode == CaptureMode.VIDEO) Color(0xFFFF453A) else Color.White
                             )
                             .clickable {
+                                if (countdownRemaining > 0) {
+                                    countdownRemaining = 0
+                                    return@clickable
+                                }
+                                if (selectedTimer != com.me.gpscam.model.TimerOption.OFF && !isRecording) {
+                                    countdownRemaining = selectedTimer.seconds
+                                    return@clickable
+                                }
                                 shutterBounce = true
                                 shutterSoundPlayer.play(selectedShutterSound)
                                 if (captureMode == CaptureMode.VIDEO) {
@@ -885,6 +961,7 @@ fun CameraScreen(
                                         config = effectiveOverlayConfig,
                                         location = location,
                                         mode = captureMode,
+                                        aspectRatio = selectedAspectRatio,
                                         filter = selectedFilter,
                                         onShutterTriggered = { shutterFlash = true }
                                     )
