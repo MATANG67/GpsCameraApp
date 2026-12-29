@@ -274,8 +274,13 @@ fun CameraScreen(
         prefs.saveOverlayConfig(newCfg)
     }
 
-    // Smooth animated Selfie Helper scale on GPS box & text!
-    val targetCardScale = if (selfieHelperEnabled && lensFacing == CameraSelector.LENS_FACING_FRONT) selfieScaleRaw else 1f
+    // Smooth animated Auto-Adjust box scale for Front Selfie, GROUP mode, and VIDEO mode!
+    val autoScaleActive = selfieHelperEnabled && (
+        lensFacing == CameraSelector.LENS_FACING_FRONT ||
+            captureMode == CaptureMode.GROUP ||
+            captureMode == CaptureMode.VIDEO
+        )
+    val targetCardScale = if (autoScaleActive) selfieScaleRaw else 1f
     val animatedCardScale by animateFloatAsState(
         targetValue = targetCardScale,
         animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessLow),
@@ -288,6 +293,10 @@ fun CameraScreen(
             fontSizeSp = (overlayConfig.fontSizeSp * animatedCardScale).coerceIn(8.5f, 16f),
             paddingDp = (overlayConfig.paddingDp * animatedCardScale).coerceIn(8f, 20f)
         )
+    }
+
+    LaunchedEffect(effectiveOverlayConfig, location) {
+        cameraController.updateLiveOverlay(effectiveOverlayConfig, location)
     }
 
     val shutterScale by animateFloatAsState(
@@ -606,11 +615,39 @@ fun CameraScreen(
                 }
             }
 
-            // Live Selfie Helper / HI-RES / Recording / Status pills
+            // Small floating Donate bar at the top side
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 6.dp, end = 4.dp),
+                horizontalArrangement = Arrangement.End
+            ) {
+                Box(
+                    modifier = Modifier
+                        .liquidGlass(
+                            shape = RoundedCornerShape(14.dp),
+                            tintColor = Color(0xFFFFD60A),
+                            tintAlpha = 0.16f,
+                            sheenAlpha = 0.22f,
+                            borderAlpha = 0.45f
+                        )
+                        .clickable { showDonateDialog = true }
+                        .padding(horizontal = 11.dp, vertical = 4.dp)
+                ) {
+                    Text(
+                        text = "Donate",
+                        color = Color(0xFFFFD60A),
+                        fontSize = 10.5.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            }
+
+            // Live Auto-Adjust / HI-RES / Recording / Status pills
             AnimatedVisibility(visible = captureMode == CaptureMode.HI_RES && capabilities.maxPhotoSizeLabel.isNotBlank()) {
                 InfoGlassPill("HI-RES • ${capabilities.maxPhotoSizeLabel}", Color(0xFFFFD60A))
             }
-            AnimatedVisibility(visible = selfieHelperEnabled && lensFacing == CameraSelector.LENS_FACING_FRONT && selfieHint != null) {
+            AnimatedVisibility(visible = autoScaleActive && selfieHint != null) {
                 InfoGlassPill(selfieHint ?: "", Color(0xFF64D2FF))
             }
             AnimatedVisibility(
