@@ -1,9 +1,12 @@
 package com.me.gpscam.audio
 
+import android.content.Context
 import android.media.AudioAttributes
 import android.media.AudioFormat
 import android.media.AudioTrack
 import android.media.MediaActionSound
+import android.speech.tts.TextToSpeech
+import java.util.Locale
 import java.util.concurrent.Executors
 import kotlin.math.PI
 import kotlin.math.exp
@@ -16,18 +19,38 @@ enum class ShutterSound(val label: String) {
     CRISP_CLICK("Crisp"),
     RETRO_FILM("Film"),
     SOFT_GLASS("Glass"),
-    PRO_BURST("Burst")
+    PRO_BURST("Burst"),
+    PHOTO_SAVE("Photo Save"),
+    AATAKMATIK("Aatakmatik"),
+    CAMRAAAAAAAA("Camraaaaaaaa")
 }
 
 /**
  * Lightweight, zero-asset, offline shutter sound engine.
- * Synthesizes crisp camera clicks on a background thread so capture stays instant.
+ * Synthesizes crisp camera clicks + fun voice shutter phrases using built-in Android TTS.
  */
-class ShutterSoundPlayer {
+class ShutterSoundPlayer(context: Context? = null) {
     private val executor = Executors.newSingleThreadExecutor()
     private val mediaSound = runCatching {
         MediaActionSound().apply { load(MediaActionSound.SHUTTER_CLICK) }
     }.getOrNull()
+
+    private var tts: TextToSpeech? = null
+    @Volatile
+    private var ttsReady = false
+
+    init {
+        if (context != null) {
+            runCatching {
+                tts = TextToSpeech(context.applicationContext) { status ->
+                    if (status == TextToSpeech.SUCCESS) {
+                        tts?.language = Locale.US
+                        ttsReady = true
+                    }
+                }
+            }
+        }
+    }
 
     fun play(sound: ShutterSound) {
         if (sound == ShutterSound.SILENT) return
@@ -36,23 +59,41 @@ class ShutterSoundPlayer {
                 when (sound) {
                     ShutterSound.SILENT -> Unit
                     ShutterSound.CLASSIC_DSLR -> {
-                        if (mediaSound != null) {
-                            mediaSound.play(MediaActionSound.SHUTTER_CLICK)
-                        } else {
-                            playPcm(buildCrispClick())
-                        }
+                        if (mediaSound != null) mediaSound.play(MediaActionSound.SHUTTER_CLICK)
+                        else playPcm(buildCrispClick())
                     }
                     ShutterSound.CRISP_CLICK -> playPcm(buildCrispClick())
                     ShutterSound.RETRO_FILM -> playPcm(buildRetroFilm())
                     ShutterSound.SOFT_GLASS -> playPcm(buildSoftGlass())
                     ShutterSound.PRO_BURST -> playPcm(buildProBurst())
+                    ShutterSound.PHOTO_SAVE -> {
+                        playPcm(buildCrispClick())
+                        speak("Photo save!", rate = 1.08f, pitch = 1.05f)
+                    }
+                    ShutterSound.AATAKMATIK -> {
+                        playPcm(buildCrispClick())
+                        speak("Aatakmatik!", rate = 1.05f, pitch = 1.15f)
+                    }
+                    ShutterSound.CAMRAAAAAAAA -> {
+                        playPcm(buildCrispClick())
+                        speak("Camraaaaaaaa!", rate = 0.85f, pitch = 1.18f)
+                    }
                 }
             }
         }
     }
 
+    private fun speak(text: String, rate: Float, pitch: Float) {
+        val engine = tts ?: return
+        if (!ttsReady) return
+        engine.setSpeechRate(rate)
+        engine.setPitch(pitch)
+        engine.speak(text, TextToSpeech.QUEUE_FLUSH, null, "shutter_voice")
+    }
+
     fun release() {
         runCatching { mediaSound?.release() }
+        runCatching { tts?.stop(); tts?.shutdown() }
         executor.shutdown()
     }
 
