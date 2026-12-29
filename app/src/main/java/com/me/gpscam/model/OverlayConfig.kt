@@ -23,6 +23,15 @@ enum class OverlayFontWeight(val label: String) {
     BOLD("Bold")
 }
 
+enum class OverlayFontFamily(val label: String) {
+    SYSTEM("System"),
+    VIBES("Vibes"),
+    SERIF("Serif"),
+    MONO("Mono"),
+    CURSIVE("Cursive"),
+    CONDENSED("Condensed")
+}
+
 enum class OverlayTextAlign(val label: String) {
     LEFT("Left"),
     CENTER("Center"),
@@ -63,9 +72,9 @@ data class OverlayConfig(
     val borderColorArgb: Int = Color.WHITE,
     val borderOpacity: Float = 0.42f,
     val borderWidthDp: Float = 1.2f,
-    val sheenOpacity: Float = 0.20f, // Liquid glass diagonal reflection
-    val blurEnabled: Boolean = false, // Optional frosted blur inside the GPS box
-    val blurRadiusDp: Float = 14f,
+    val sheenOpacity: Float = 0.22f, // Liquid glass diagonal reflection
+    val blurEnabled: Boolean = false, // Optional strong frosted blur inside the GPS box
+    val blurRadiusDp: Float = 22f,
 
     // Shape & Layout
     val cornerRadiusDp: Float = 16f,
@@ -79,6 +88,7 @@ data class OverlayConfig(
     val fontSizeSp: Float = 11.5f,
     val headlineScale: Float = 1.32f,
     val fontWeight: OverlayFontWeight = OverlayFontWeight.MEDIUM,
+    val fontFamily: OverlayFontFamily = OverlayFontFamily.SYSTEM,
     val textAlign: OverlayTextAlign = OverlayTextAlign.LEFT,
     val lineSpacingMultiplier: Float = 1.28f,
     val textShadowEnabled: Boolean = true,
