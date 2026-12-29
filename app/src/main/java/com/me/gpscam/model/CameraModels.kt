@@ -12,11 +12,20 @@ enum class CaptureMode(val label: String) {
     HI_RES("HI-RES")
 }
 
-enum class AspectRatioOption(val label: String) {
-    RATIO_16_9("16:9"),
-    RATIO_9_16("9:16"),
-    RATIO_4_3("4:3"),
-    OPEN_GATE("Open Gate")
+enum class AspectRatioOption(val label: String, val ratioW: Float, val ratioH: Float, val isOpenGate: Boolean = false) {
+    RATIO_1_1("1:1", 1f, 1f),
+    RATIO_4_3("4:3", 4f, 3f),
+    RATIO_3_2("3:2", 3f, 2f),
+    RATIO_16_9("16:9", 16f, 9f),
+    RATIO_9_16("9:16", 9f, 16f),
+    OPEN_GATE("Open Gate 4:3", 4f, 3f, isOpenGate = true)
+}
+
+enum class TimerOption(val seconds: Int, val label: String) {
+    OFF(0, "OFF"),
+    SEC_3(3, "3s"),
+    SEC_5(5, "5s"),
+    SEC_10(10, "10s")
 }
 
 enum class CameraFilter(val label: String, val matrix: FloatArray) {
@@ -56,6 +65,7 @@ enum class CameraFilter(val label: String, val matrix: FloatArray) {
             0f, 0f, 0f, 1f, 0f
         )
     ),
+    // Strict pure black & white (0% color saturation)
     BW(
         "B&W",
         floatArrayOf(
@@ -65,12 +75,13 @@ enum class CameraFilter(val label: String, val matrix: FloatArray) {
             0f, 0f, 0f, 1f, 0f
         )
     ),
+    // Strict high-contrast noir black & white (0% color saturation)
     NOIR(
         "Noir",
         floatArrayOf(
-            0.42f, 0.78f, 0.14f, 0f, -38f,
-            0.42f, 0.78f, 0.14f, 0f, -38f,
-            0.42f, 0.78f, 0.14f, 0f, -38f,
+            0.42f, 0.82f, 0.16f, 0f, -42f,
+            0.42f, 0.82f, 0.16f, 0f, -42f,
+            0.42f, 0.82f, 0.16f, 0f, -42f,
             0f, 0f, 0f, 1f, 0f
         )
     ),
@@ -180,7 +191,6 @@ data class CameraCapabilities(
     val exactFpsRanges: Map<TargetFps, Range<Int>> = emptyMap(),
     val supportsOis: Boolean = false,
     val supportsEis: Boolean = false,
-    val supportsRaw: Boolean = false,
     val maxPhotoSizeLabel: String = "",
     val isoRange: IntRange = 100..3200,
     val exposureTimeRangeNs: LongRange = 250_000L..1_000_000_000L,
@@ -195,7 +205,6 @@ data class CameraCapabilities(
 
 data class ProSettings(
     val enabled: Boolean = false,
-    val rawEnabled: Boolean = false,
     val showHistogram: Boolean = true,
     val autoIso: Boolean = true,
     val iso: Int = 400,
