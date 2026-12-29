@@ -26,6 +26,9 @@ import kotlin.math.roundToInt
  */
 object GpsCardRenderer {
 
+    @Volatile
+    var vibesTypeface: Typeface? = null
+
     fun drawCardOnFrame(
         canvas: Canvas,
         frameWidth: Int,
@@ -46,12 +49,28 @@ object GpsCardRenderer {
         val textColor = withAlpha(config.textColorArgb, textAlpha)
         val effectColor = withAlpha(config.textEffectColorArgb, textAlpha)
 
-        val bodyTypeface = when (config.fontWeight) {
-            OverlayFontWeight.NORMAL -> Typeface.create(Typeface.SANS_SERIF, Typeface.NORMAL)
-            OverlayFontWeight.MEDIUM -> Typeface.create("sans-serif-medium", Typeface.NORMAL)
-            OverlayFontWeight.BOLD -> Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+        val weightStyle = when (config.fontWeight) {
+            OverlayFontWeight.NORMAL -> Typeface.NORMAL
+            OverlayFontWeight.MEDIUM -> Typeface.NORMAL
+            OverlayFontWeight.BOLD -> Typeface.BOLD
         }
-        val headlineTypeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+        val baseFamily: Typeface = when (config.fontFamily) {
+            com.me.gpscam.model.OverlayFontFamily.SYSTEM ->
+                if (config.fontWeight == OverlayFontWeight.MEDIUM) Typeface.create("sans-serif-medium", Typeface.NORMAL)
+                else Typeface.create(Typeface.SANS_SERIF, weightStyle)
+            com.me.gpscam.model.OverlayFontFamily.VIBES ->
+                vibesTypeface ?: Typeface.create("cursive", weightStyle)
+            com.me.gpscam.model.OverlayFontFamily.SERIF ->
+                Typeface.create(Typeface.SERIF, weightStyle)
+            com.me.gpscam.model.OverlayFontFamily.MONO ->
+                Typeface.create(Typeface.MONOSPACE, weightStyle)
+            com.me.gpscam.model.OverlayFontFamily.CURSIVE ->
+                Typeface.create("cursive", weightStyle)
+            com.me.gpscam.model.OverlayFontFamily.CONDENSED ->
+                Typeface.create("sans-serif-condensed", weightStyle)
+        }
+        val bodyTypeface = baseFamily
+        val headlineTypeface = Typeface.create(baseFamily, Typeface.BOLD)
 
         val bodySize = config.fontSizeSp * scale
         val headlineSize = bodySize * config.headlineScale
@@ -191,17 +210,17 @@ object GpsCardRenderer {
         }
         canvas.drawRoundRect(rect, radius, radius, fillPaint)
 
-        // 1b. Optional frosted depth sheen when Blur is toggled ON
+        // 1b. Strong frosted depth sheen when Blur is toggled ON
         if (config.blurEnabled) {
-            val frostStrength = (config.blurRadiusDp / 30f).coerceIn(0.25f, 1f)
+            val frostStrength = (config.blurRadiusDp / 60f).coerceIn(0.30f, 1f)
             val frostPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 style = Paint.Style.FILL
                 shader = LinearGradient(
                     rect.left, rect.top, rect.left, rect.bottom,
                     intArrayOf(
-                        Color.argb((42 * frostStrength).roundToInt(), 255, 255, 255),
-                        Color.argb((14 * frostStrength).roundToInt(), 255, 255, 255),
-                        Color.argb((30 * frostStrength).roundToInt(), 255, 255, 255)
+                        Color.argb((72 * frostStrength).roundToInt(), 255, 255, 255),
+                        Color.argb((28 * frostStrength).roundToInt(), 255, 255, 255),
+                        Color.argb((54 * frostStrength).roundToInt(), 255, 255, 255)
                     ),
                     floatArrayOf(0f, 0.5f, 1f),
                     Shader.TileMode.CLAMP
