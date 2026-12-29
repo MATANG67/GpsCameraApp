@@ -132,6 +132,9 @@ class GpsCameraController(
     @Volatile
     private var activeLensFacing: Int = CameraSelector.LENS_FACING_BACK
 
+    @Volatile
+    private var activeCaptureMode: CaptureMode = CaptureMode.PHOTO
+
     private val _capabilities = MutableStateFlow(CameraCapabilities())
     val capabilities: StateFlow<CameraCapabilities> = _capabilities.asStateFlow()
 
@@ -443,7 +446,12 @@ class GpsCameraController(
                 _histogram.value = HistogramData(l, r, g, b)
             }
 
-            if (analysisNeedsSelfieHelper && activeLensFacing == CameraSelector.LENS_FACING_FRONT) {
+            val shouldAutoAdjust = analysisNeedsSelfieHelper && (
+                activeLensFacing == CameraSelector.LENS_FACING_FRONT ||
+                    activeCaptureMode == CaptureMode.GROUP ||
+                    activeCaptureMode == CaptureMode.VIDEO
+                )
+            if (shouldAutoAdjust) {
                 val argbBmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
                 buffer.rewind()
                 argbBmp.copyPixelsFromBuffer(buffer)
@@ -455,36 +463,46 @@ class GpsCameraController(
                     Bitmap.createBitmap(rgb565, 0, 0, rgb565.width, rgb565.height, m, false).also { rgb565.recycle() }
                 } else rgb565
 
-                val faces = arrayOfNulls<FaceDetector.Face>(5)
-                val detector = FaceDetector(rotated.width, rotated.height, 5)
+                val faces = arrayOfNulls<FaceDetector.Face>(6)
+                val detector = FaceDetector(rotated.width, rotated.height, 6)
                 val count = detector.findFaces(rotated, faces)
                 val largestEyeDist = faces.filterNotNull().maxOfOrNull { it.eyesDistance() } ?: 0f
                 val faceRatio = if (rotated.width > 0) largestEyeDist / rotated.width else 0f
                 rotated.recycle()
 
+                val modeTag = when (activeCaptureMode) {
+                    CaptureMode.GROUP -> "Group"
+                    CaptureMode.VIDEO -> "Video"
+                    else -> "Selfie"
+                }
+
                 when {
                     count >= 3 -> {
                         _selfieScale.value = 0.72f
-                        _selfieHint.value = "Group ($count) • Compact box"
+                        _selfieHint.value = "$modeTag ($count) • Compact box"
                     }
                     count == 2 -> {
                         _selfieScale.value = 0.86f
-                        _selfieHint.value = "Duo (2) • Scaled box"
+                        _selfieHint.value = "$modeTag (2) • Scaled box"
                     }
                     count == 1 && faceRatio >= 0.24f -> {
                         _selfieScale.value = 1.15f
-                        _selfieHint.value = "Close Selfie • Enlarged box"
+                        _selfieHint.value = "Close $modeTag • Large box"
                     }
                     count == 1 -> {
                         _selfieScale.value = 1.0f
-                        _selfieHint.value = "Selfie • Standard box"
+                        _selfieHint.value = "$modeTag • Standard box"
+                    }
+                    activeCaptureMode == CaptureMode.GROUP -> {
+                        _selfieScale.value = 0.84f
+                        _selfieHint.value = "Group • Wide compact box"
                     }
                     else -> {
                         _selfieScale.value = 1.0f
                         _selfieHint.value = null
                     }
                 }
-            } else if (activeLensFacing != CameraSelector.LENS_FACING_FRONT) {
+            } else {
                 _selfieScale.value = 1.0f
                 _selfieHint.value = null
             }
