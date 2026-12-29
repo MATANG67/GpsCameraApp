@@ -41,6 +41,9 @@ class OverlayPrefs(context: Context) {
             fontWeight = OverlayFontWeight.entries.getOrElse(
                 prefs.getInt("fontWeight", def.fontWeight.ordinal)
             ) { def.fontWeight },
+            fontFamily = com.me.gpscam.model.OverlayFontFamily.entries.getOrElse(
+                prefs.getInt("fontFamily", def.fontFamily.ordinal)
+            ) { def.fontFamily },
             textAlign = OverlayTextAlign.entries.getOrElse(
                 prefs.getInt("textAlign", def.textAlign.ordinal)
             ) { def.textAlign },
@@ -94,6 +97,7 @@ class OverlayPrefs(context: Context) {
             .putFloat("fontSizeSp", c.fontSizeSp)
             .putFloat("headlineScale", c.headlineScale)
             .putInt("fontWeight", c.fontWeight.ordinal)
+            .putInt("fontFamily", c.fontFamily.ordinal)
             .putInt("textAlign", c.textAlign.ordinal)
             .putFloat("lineSpacingMultiplier", c.lineSpacingMultiplier)
             .putBoolean("textShadowEnabled", c.textShadowEnabled)
