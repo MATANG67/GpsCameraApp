@@ -1059,6 +1059,17 @@ fun CameraScreen(
                 }
             }
         }
+        if (showGarageGate) {
+            com.me.gpscam.ui.components.GarageGateLoadingScreen(
+                onFinished = { showGarageGate = false }
+            )
+        }
+    }
+
+    if (showDonateDialog) {
+        com.me.gpscam.ui.components.DonateDialog(
+            onDismiss = { showDonateDialog = false }
+        )
     }
 
     if (showEditorSheet) {
