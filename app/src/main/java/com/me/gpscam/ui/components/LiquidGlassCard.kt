@@ -78,6 +78,17 @@ fun LiquidGlassCard(
         OverlayFontWeight.BOLD -> FontWeight.Bold
     }
 
+    val fontFamily = when (config.fontFamily) {
+        com.me.gpscam.model.OverlayFontFamily.SYSTEM -> androidx.compose.ui.text.font.FontFamily.SansSerif
+        com.me.gpscam.model.OverlayFontFamily.VIBES -> androidx.compose.ui.text.font.FontFamily(
+            androidx.compose.ui.text.font.Font(com.me.gpscam.R.font.vibes)
+        )
+        com.me.gpscam.model.OverlayFontFamily.SERIF -> androidx.compose.ui.text.font.FontFamily.Serif
+        com.me.gpscam.model.OverlayFontFamily.MONO -> androidx.compose.ui.text.font.FontFamily.Monospace
+        com.me.gpscam.model.OverlayFontFamily.CURSIVE -> androidx.compose.ui.text.font.FontFamily.Cursive
+        com.me.gpscam.model.OverlayFontFamily.CONDENSED -> androidx.compose.ui.text.font.FontFamily.SansSerif
+    }
+
     val effectShadow = when (config.textEffect) {
         TextEffect.GLOW -> Shadow(
             color = textColor.copy(alpha = 0.85f * textAlpha),
@@ -134,6 +145,7 @@ fun LiquidGlassCard(
         TextStyle(
             brush = textBrush,
             fontSize = config.fontSizeSp.sp,
+            fontFamily = fontFamily,
             fontWeight = fontWeight,
             lineHeight = (config.fontSizeSp * config.lineSpacingMultiplier).sp,
             textAlign = textAlign,
@@ -143,6 +155,7 @@ fun LiquidGlassCard(
         TextStyle(
             color = displayColor,
             fontSize = config.fontSizeSp.sp,
+            fontFamily = fontFamily,
             fontWeight = fontWeight,
             lineHeight = (config.fontSizeSp * config.lineSpacingMultiplier).sp,
             textAlign = textAlign,
@@ -154,6 +167,7 @@ fun LiquidGlassCard(
         TextStyle(
             brush = textBrush,
             fontSize = (config.fontSizeSp * config.headlineScale).sp,
+            fontFamily = fontFamily,
             fontWeight = FontWeight.Bold,
             lineHeight = (config.fontSizeSp * config.headlineScale * 1.18f).sp,
             textAlign = textAlign,
@@ -163,6 +177,7 @@ fun LiquidGlassCard(
         TextStyle(
             color = displayColor,
             fontSize = (config.fontSizeSp * config.headlineScale).sp,
+            fontFamily = fontFamily,
             fontWeight = FontWeight.Bold,
             lineHeight = (config.fontSizeSp * config.headlineScale * 1.18f).sp,
             textAlign = textAlign,
@@ -192,7 +207,7 @@ fun LiquidGlassCard(
     ) {
         val backdropBlurMod = if (config.blurEnabled && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             Modifier.blur(
-                radius = config.blurRadiusDp.coerceIn(0f, 30f).dp,
+                radius = config.blurRadiusDp.coerceIn(0f, 60f).dp,
                 edgeTreatment = BlurredEdgeTreatment.Rectangle
             )
         } else Modifier
