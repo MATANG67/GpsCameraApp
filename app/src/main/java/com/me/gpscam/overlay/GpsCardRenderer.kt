@@ -151,12 +151,16 @@ object GpsCardRenderer {
         }
 
         var totalTextHeight = 0f
+        var widestLine = 0f
         layouts.forEachIndexed { idx, layout ->
             totalTextHeight += layout.height
             if (idx < layouts.lastIndex) totalTextHeight += entries[idx].third
+            for (line in 0 until layout.lineCount) {
+                widestLine = max(widestLine, layout.getLineWidth(line))
+            }
         }
 
-        val boxWidth = maxBoxWidth
+        val boxWidth = (widestLine + padding * 2f).coerceIn(140f * scale, maxBoxWidth)
         val boxHeight = totalTextHeight + padding * 2f
 
         val baseLeft = when (config.position) {
